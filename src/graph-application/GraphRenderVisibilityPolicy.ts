@@ -55,7 +55,7 @@ export class GraphRenderVisibilityPolicy {
   shouldShowNodeBadges(input: GraphNodeBadgeVisibilityInput): boolean {
     if (input.marqueeSelectionActive) return false;
     if (input.dragging && input.draggedNode) return false;
-    return input.selected || input.showAll;
+    return input.selected || input.showAll || (input.dragging && input.dragRevealTarget);
   }
 
   shouldShowBadge(input: GraphBadgeDefinitionVisibilityInput): boolean {

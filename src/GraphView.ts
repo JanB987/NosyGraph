@@ -2595,7 +2595,10 @@ export class BasesGraphView extends EditableFileView {
     for (const d of this.globalLinkTypeRegistry.getAll()) this.linkTypeRegistry.set(d.definitionId, d);
     this.activeLinkTypes = selection.badges;
     this.activeOverlayLinkTypes = [];
-    this.visibleLinkTypes = [];
+    const visible = new Set(selection.visibleIds);
+    this.visibleLinkTypes = selection.badges
+      .filter(d => visible.has(d.definitionId) && d.semantic === "link")
+      .map(d => d.definitionId);
   }
 
   private clearLinkTypesAction() {
@@ -3836,6 +3839,7 @@ export class BasesGraphView extends EditableFileView {
       }
       const refreshedEmbedded = this.engine.refreshEmbeddedRelationshipsForSourcePath(file.path);
       if (refreshedEmbedded && !this.engine.hasOuterVisibleNodeForSourcePath(file.path)) {
+        this.engine.refreshEmbeddedVisibleLinkTypeEdgesForSourcePath(file.path);
         return;
       }
       if (!this.isGraphRelevantFile(file)) {

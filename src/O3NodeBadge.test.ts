@@ -408,6 +408,9 @@ it("renders each project definition once per selected occurrence and clears rele
   try {
     expect(engine.findBadgeDropTargetAtClientPosition(0, 0, "root")?.nodeId).toBe("nested");
     engine.onContainerKeyUp(key);
+    check("nested");
+    expect(engine.findBadgeDropTargetAtClientPosition(0, 0, "root")?.nodeId).toBe("nested");
+    engine.dragBadgeRevealNodeId = null;
     expect(engine.findBadgeDropTargetAtClientPosition(0, 0, "root")).toBeNull();
     check();
   } finally {

@@ -134,13 +134,15 @@ export async function resolveProjectSelection(app: App, owner: TFile, fm: Data, 
     });
   }
   const unique = (defs: O3LinkType[]) => [...new Map(defs.map(d => [d.definitionId, d])).values()];
-  const selected = unique([...explicit, ...resolve(scope(referenced), visible ?? [], explicit, issues)]);
+  const resolvedVisible = unique(resolve(scope(referenced), visible ?? [], explicit, issues));
+  const selected = unique([...explicit, ...resolvedVisible]);
   const badges = selected.filter(d => d.isValid && d.isSupportedLinkType);
   for (const d of selected) if (!d.isValid || !d.isSupportedLinkType) issues.push("Invalid definition " + d.definitionId);
   const inputs = fields.map(field => Object.entries(fm).filter(([k]) => selectionKeys(keys, field).has(normalize(k))));
   const ids = (defs: O3LinkType[]) => defs.map(d => d.definitionId);
-  return { owner, path, selected, badges, inherited, issues,
-    signature: JSON.stringify([fields.map(k => keys[k]), inputs, ids(selected)]) };
+  const visibleIds = ids(resolvedVisible);
+  return { owner, path, selected, badges, inherited, issues, visibleIds, hasVisible: visible !== undefined,
+    signature: JSON.stringify([fields.map(k => keys[k]), inputs, ids(selected), visibleIds]) };
 }
 
 export type ProjectSelection = Awaited<ReturnType<typeof resolveProjectSelection>>;

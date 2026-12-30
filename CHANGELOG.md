@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.4.1 - Desktop prerelease
+## 0.4.2 - Desktop release
+
+- Graph links listed in a project's `visibleLinkTypes` now appear as soon as both notes are present in the same Graph or Lens. This includes Gantt dependencies with `ganttRole: blockedAnd`. You can leave the badges collapsed.
+- Drag a node over another node to reveal its badges, then move onto a badge and release to toggle the relationship. This also works inside Graph Lenses. Press Escape to cancel.
+- Saving changes to project LinkTypes keeps the visible choices for definitions that remain selected.
+
+See the [upgrade notes](docs/releases/0.4.2.md) if a previous save removed a visible choice.
+
+## 0.4.1 - Desktop release
 
 - Validate Group and Style Rule definitions before creating files. Recheck linked Markdown files when moving tasks between groups.
 - Check LinkType property names and legacy project selections before using them.

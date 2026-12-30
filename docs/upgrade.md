@@ -1,14 +1,20 @@
-# Upgrading to NosyGraph 0.4.1
+# Upgrading to NosyGraph 0.4.2
 
-[0.4.1](releases/0.4.1.md) is a desktop prerelease. This guide covers upgrades from [0.3.1](releases/0.3.1.md). Keep the two sets of plugin files in separately labelled folders outside your vault. If you have a fresh installation, start with the [three-note project](../README.md#quick-start).
+[0.4.2](releases/0.4.2.md) is a desktop release. This guide covers upgrades from 0.4.1, 0.4.0 and [0.3.1](releases/0.3.1.md). Keep the two sets of plugin files in separately labelled folders outside your vault. If you have a fresh installation, start with the [three-note project](../README.md#quick-start).
 
 **Upgrading from 0.3.1 requires manual migration if you used Groups for styling.** [Move those definitions and selections to Style Rules](#from-published-031) before using Gantt Groups. For the 0.4.0 baseline, automated tests on Windows with Obsidian 1.16.2 covered a fresh installation, an upgrade from published 0.3.1 and recovery from backup in disposable vaults.
 
 **Desktop only, Obsidian 1.5.3 or later.** Stay on 0.3.1 if you need mobile access to NosyGraph.
 
+## From 0.4.1
+
+Back up your vault and update the plugin. For manual installation, close Obsidian and replace `main.js`, `manifest.json` and `styles.css` together using [0.4.2](https://github.com/JanB987/NosyGraph/releases/tag/0.4.2). Keep your existing `data.json`. No migration is required.
+
+Open a Graph Lens with two linked members. Their connection should appear without expanding badges if the project lists the LinkType in `visibleLinkTypes`. If a previous save removed that entry, add it back to the project note.
+
 ## From 0.4.0
 
-Back up your vault and close Obsidian. Replace all three plugin files together using the [0.4.1 release](https://github.com/JanB987/NosyGraph/releases/tag/0.4.1). Keep your existing `data.json`. Reopen the vault and check the version in Community plugins. This patch adds no migration. If you have already moved your styling to Style Rules, keep those selections.
+Back up your vault and close Obsidian. Replace all three plugin files together using the [0.4.2 release](https://github.com/JanB987/NosyGraph/releases/tag/0.4.2). Keep your existing `data.json`. Reopen the vault and check the version in Community plugins. This patch adds no migration. If you have already moved your styling to Style Rules, keep those selections.
 
 ## Before opening the build
 
@@ -29,7 +35,7 @@ Saved settings take precedence. For a configured **Note link** use a quoted link
 
 ## From published 0.3.1
 
-Check two settings after loading 0.4.1.
+Check two settings after loading 0.4.2.
 
 - **Root node properties** under defaults. An empty list without `rootDefaultsInitialized: true` gains the mapped root property and `rootNodes`, with duplicates removed. For example, mapping `rootNodes` to `members` enables both `members` and `rootNodes`. Clear the defaults after upgrading to opt out. An initialized empty list stays empty.
 - **Freeze** under shortcuts. Legacy **F** becomes **Alt**. Other saved letters and explicit overrides take precedence over the new default. Select **F** again to keep using it.
@@ -97,7 +103,7 @@ Keep the standalone plugin, settings and original project intact as a reference.
 
 Leave **Default Gantt schedules** blank for the built-in `dateStart` and `dateEnd` pair, or enter `[]` to disable mappings by default. Check missing or invalid Schedule references if you see **No mappings**.
 
-Under **Project options → LinkTypes**, review `visibleLinkTypes` and `activeOverlayLinkTypes` alongside `activeLinkTypes`. Saving a changed selection consolidates them into `activeLinkTypes`. **Remove project selection** followed by **Save project changes** removes all three lists. With no entries, the project has no badges. If you relied on plugin defaults, select the desired definitions explicitly in each project.
+Under **Project options → LinkTypes**, review `visibleLinkTypes` and `activeOverlayLinkTypes` alongside `activeLinkTypes`. Saving a changed selection writes `activeLinkTypes` and keeps visible references for the definitions you retain. **Remove project selection** followed by **Save project changes** removes all three lists. With no entries, the project has no badges. If you relied on plugin defaults, select the desired definitions explicitly in each project.
 
 Check a [Lens](../README.md#lenses-and-embedded-graphs) after upgrading. Its opening LinkType supplies members. Project LinkTypes supply badges throughout the project, even when a Lens or member defines its own list. Standalone Graphs retain separate defaults and Lens overrides. Select a Graph node or hold **B** (default) to see available badges. Gantt task badges stay visible on their designated Schedule.
 

@@ -93,14 +93,14 @@ function fixture(fields = "") {
   const settings = { graphPropertyKeys: { ...DEFAULT_GRAPH_PROPERTY_KEYS, activeLinkTypes: "use",
     activeOverlayLinkTypes: "extra", visibleLinkTypes: "show" }, linkTypeFolder: "Types",
     defaultVisibleLinkTypes: ["[[Types/Parts]]"], noteTypeIdentifiers: DEFAULT_NOTE_TYPE_IDENTIFIERS };
-  async function graph(file = owner): Promise<ProjectSelection> {
+  async function graph(file = owner, inspect?: (selectors: string[], defs: O3LinkType[]) => void): Promise<ProjectSelection> {
     const registry = new LinkTypeRegistry(app, "Types");
     await registry.load();
     const view = Object.assign(Object.create(BasesGraphView.prototype), settings,
       { app, file, actions: new Map(), icons: new Map(), linkTypeRegistry: new Map(), globalLinkTypeRegistry: registry, graphNotePersistenceEnabled: true });
     await view.readProjectSelection(file, fm(file), () => true);
     expect(view.getAllRuntimeLinkTypeDefinitions()).toEqual(view.activeLinkTypes);
-    expect(view.visibleLinkTypes).toEqual([]);
+    inspect?.(view.visibleLinkTypes, view.activeLinkTypes);
     expect(view.activeOverlayLinkTypes).toEqual([]);
     return view.projectSelection;
   }
@@ -148,7 +148,7 @@ it("R2a combines legacy selectors, preserves Markdown and rejects a competing ta
   const update = queueGraphDocumentMutation(h.app, h.owner.path, async () => { h.owner.text = h.owner.text.replace("old", "new"); });
   const result = await Promise.allSettled([update, h.save(first), h.save(second)]);
   expect(result.map(r => r.status)).toEqual(["fulfilled","fulfilled","rejected"]);
-  expect(h.owner.text).toBe('---\r\no3Graph: true\r\n# keep\r\nother: new # text\r\n# comment\r\n# entry\r\nuse: ["[[Types/Parts.md]]"]\r\n---\r\nBody\n%%state%%');
+  expect(h.owner.text).toBe('---\r\no3Graph: true\r\n# keep\r\nother: new # text\r\n# comment\r\n# entry\r\nuse: ["[[Types/Parts.md]]"]\r\nshow: ["[[Types/Parts.md]]"]\r\n---\r\nBody\n%%state%%');
   expect(h.process).toHaveBeenCalledTimes(1);
 });
 
@@ -1714,4 +1714,127 @@ it.each(["Group", "Style Rule"])("R9g validates a new %s before creating a vault
   expect(h.app.vault.create).not.toHaveBeenCalled();
   expect(h.process).not.toHaveBeenCalled();
   dialog.close();
+});
+
+it("R9i retains resolved visible choices across edits and drops removed definitions", async () => {
+  const h = fixture('\nuse: ["[[Types/A]]"]\nshow: [first, "[[Types/A]]"]');
+  const draft = draftSelection(await h.graph());
+  expect(draft.base.visibleIds).toEqual(["Types/A.md"]);
+  draft.ids.add("Types/Parts.md");
+  await h.save(draft);
+  expect((await h.graph()).visibleIds).toEqual(["Types/A.md"]);
+  const remove = draftSelection(await h.graph());
+  remove.ids.delete("Types/A.md");
+  await h.save(remove);
+  expect(h.owner.text).toContain("show: []");
+  await h.save(draftSelection(await h.graph(), true));
+  expect(h.owner.text).not.toContain("show:");
+});
+
+it("R9i draws the reader's visible subset using the saved definition and secondary property", async () => {
+  const h = fixture('\nuse: ["[[Types/A]]"]\nshow: [first]');
+  const source = h.make("Source.md", 'parent: ["[[Task]]"]');
+  await h.graph(h.owner, (selectors, defs) => {
+    expect(selectors).toEqual(["Types/A.md"]);
+    const engine = new GraphEngine({} as HTMLElement, h.app, {
+      projectBadges: () => defs, initialSettings: {
+        repulsionStrength: 1, centerStrength: 1, nodeRadius: 6, nodeConnectionSizeMultiplier: 0,
+        nearRestVelocityThreshold: 0.05, restVelocityThreshold: 0.02, textFadeThreshold: 0.5
+      }
+    });
+    Object.assign(engine, { activeNodeBadgeLinkTypes: defs, visibleLinkTypes: new Set(selectors) });
+    engine["addVisibleLinkTypeEdges"](new Set(), [source, h.task]);
+    expect(engine["edges"]).toMatchObject([{ from: source.path, to: h.task.path, definitionId: "Types/A.md" }]);
+  });
+});
+
+it("R9i.1 draws explicitly visible scheduling links on first display in each Graph instance", async () => {
+  const h = fixture('\nuse: ["[[Types/Blocks]]"]\nshow: ["[[Types/Blocks]]"]');
+  h.make("Types/Blocks.md", `o3LinkType: true
+linkType: Force Based
+property: [blocked_and]
+linkDiscoveryDirection: incoming
+linkDuplicateNodes: false
+ganttRole: blockedAnd
+linkLineColor: "#123456"`);
+  const a = h.make("A.md", 'blocked_and: ["[[B]]"]');
+  const b = h.make("B.md", "other: true");
+  const read = async () => {
+    let ids: string[] = [];
+    let types: O3LinkType[] = [];
+    await h.graph(h.owner, (selectors, defs) => { ids = selectors; types = defs; });
+    expect(types).toMatchObject([{ semantic: "link", ganttRole: "blockedAnd",
+      linkDiscoveryDirection: "incoming", linkDuplicateNodes: false }]);
+    return { ids, types };
+  };
+  const { ids, types } = await read();
+  const engine = new GraphEngine({} as HTMLElement, h.app, {
+    projectBadges: () => types, initialSettings: {
+      repulsionStrength: 1, centerStrength: 1, nodeRadius: 6, nodeConnectionSizeMultiplier: 0,
+      nearRestVelocityThreshold: 0.05, restVelocityThreshold: 0.02, textFadeThreshold: 0.5
+    }
+  });
+  Object.assign(engine, { activeNodeBadgeLinkTypes: types, visibleNodeBadgeLinkTypes: [],
+    visibleLinkTypes: new Set(ids), selectedLinkTypes: new Set(), requestRender: vi.fn(), reheatSimulation: vi.fn() });
+  const { projectConnections } = await import("./gantt/Connections");
+  const rows: Parameters<typeof projectConnections>[0] = [a, b].map(file => ({
+    file, path: file.path, label: file.basename, occurrence: file.path, branch: [],
+    warning: false, start: undefined, end: undefined
+  }));
+  projectConnections(rows, types, row => row.path === b.path ? [a.path] : []);
+  expect(rows.flatMap(row => row.connections ?? [])).toMatchObject([{ source: b.path, dependent: a.path }]);
+  const expected: string[][] = [];
+  for (const key of ["", "direct/", "lens/", "direct/nested/"]) {
+    const memberIds = new Set<string>();
+    for (const sourcePath of [a.path, b.path]) {
+      const id = key + sourcePath;
+      memberIds.add(id);
+      const node = { id, sourcePath, stateOwnerPath: key, embeddedInstanceId: key, embeddedRoot: !!key } as never;
+      engine["nodes"].push(node);
+      engine["nodeMap"].set(id, node);
+    }
+    if (key) engine["embeddedGraphContainers"].set(key, {
+      key, memberIds, visibleLinkTypes: [], linkTypes: [], linkTypeId: key === "lens/" ? "Lens.md" : undefined
+    } as never);
+    expected.push([key + a.path, key + b.path]);
+  }
+  const draw = () => {
+    engine["edges"] = [];
+    engine["addVisibleLinkTypeEdges"](new Set(), [a, b]);
+    for (const key of engine["embeddedGraphContainers"].keys()) engine["addEmbeddedVisibleLinkTypeEdges"](key);
+  };
+  const check = () => {
+    expect(engine["expandedByBadge"].size).toBe(0);
+    expect(engine["nodes"]).toHaveLength(8);
+    expect(engine["edges"].map(e => [e.from, e.to])).toEqual(expected);
+    for (const edge of engine["edges"]) expect(engine["getEdgeDefinition"](edge)?.linkLineColor).toBe("#123456");
+  };
+  draw();
+  check();
+  draw();
+  check();
+  engine["visibleLinkTypes"] = new Set((await read()).ids);
+  draw();
+  check();
+  const origin = engine["nodeMap"].get("lens/B.md")!;
+  engine["expandedByBadge"].set(engine["badgeKey"](origin.id, "blocked_and"), new Set([a.path]));
+  engine["toggleEmbeddedNodeExpansion"](origin, types[0]!, false);
+  check();
+  const refresh = () => {
+    engine.refreshVisibleLinkTypeEdgesForSourcePath(a.path, ["blocked_and"]);
+    engine.refreshEmbeddedVisibleLinkTypeEdgesForSourcePath(a.path, ["blocked_and"]);
+  };
+  const saved = a.text;
+  a.text = saved.replace("[[B]]", "[[Missing]]");
+  refresh();
+  expect(engine["edges"]).toHaveLength(0);
+  a.text = saved;
+  refresh();
+  check();
+  h.owner.text = h.owner.text.replace('show: ["[[Types/Blocks]]"]', "show: []");
+  engine["visibleLinkTypes"] = new Set((await read()).ids);
+  refresh();
+  expect(engine["edges"].filter(e => e.from !== a.path)).toHaveLength(0);
+  draw();
+  expect(engine["edges"]).toHaveLength(0);
 });

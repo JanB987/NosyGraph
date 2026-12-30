@@ -1,7 +1,7 @@
 {
   "id": "nosygraph",
   "name": "NosyGraph",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "minAppVersion": "1.5.3",
   "description": "Explore linked notes in expandable graphs and plan tasks in Gantt charts.",
   "author": "Jan Bergholz",

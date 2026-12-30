@@ -360,3 +360,99 @@ it("keeps nested and sibling memberships on child and multi-selection moves", as
   expect(write).not.toHaveBeenCalled();
   expect(f.drop).not.toHaveBeenCalled();
 });
+
+it("R9i refreshes late metadata and synchronizes visible relationships per instance", async () => {
+  const { engine, anchor, frontmatter, member, files } = fixture();
+  const def = new O3LinkType(file("Types/Related.md"), { linkType: "Force Based", property: "related" });
+  files.set(def.definitionId, def.file);
+  files.set("Graph.md", file("Graph.md"));
+  frontmatter.set(def.definitionId, { linkType: "Force Based", property: "related" });
+  engine["menuOptions"].projectBadges = () => [def];
+  engine["menuOptions"].shouldAutoExpandDroppedLinkTypes = () => false;
+  Object.assign(engine, { activeNodeBadgeLinkTypes: [def], visibleNodeBadgeLinkTypes: [def],
+    visibleLinkTypes: new Set([def.definitionId]), selectedLinkTypes: new Set() });
+  const expected: string[][] = [];
+  for (const key of ["", "direct", "nested", "repeat"]) {
+    const memberIds = new Set<string>();
+    for (const sourcePath of [anchor.id, member.path]) {
+      const id = key + sourcePath;
+      memberIds.add(id);
+      if (id === anchor.id) continue;
+      const node = { ...anchor, id, sourcePath, stateOwnerPath: key, embeddedInstanceId: key };
+      engine["nodeMap"].set(id, node);
+      engine["nodes"].push(node);
+    }
+    if (key) engine["embeddedGraphContainers"].set(key, {
+      key, memberIds, visibleLinkTypes: [], linkTypes: [], linkTypeId: key === "repeat" ? "Lens.md" : undefined
+    } as never);
+    expected.push([...memberIds]);
+  }
+  const lines = () => engine["edges"].map(e => [e.from, e.to]);
+  const refresh = () => {
+    engine.refreshVisibleLinkTypeEdgesForSourcePath(anchor.id, ["related"]);
+    engine.refreshEmbeddedVisibleLinkTypeEdgesForSourcePath(anchor.id, ["related"]);
+  };
+  refresh();
+  expect(lines()).toEqual([]);
+  frontmatter.set(anchor.id, { related: ["[[B]]"] });
+  refresh();
+  refresh();
+  expect(lines()).toEqual(expected);
+  frontmatter.set(anchor.id, {});
+  const sync = (add: boolean) => {
+    engine["menuOptions"].onGraphLinkBadgeDrop = async () => ({
+      skipped: [], added: add ? [member.path] : [], removed: add ? [] : [member.path]
+    });
+    return engine["applyBadgeSources"](anchor, def, [{ nodeId: member.path, path: member.path }]);
+  };
+  expect(engine["getEdgeDefinition"](engine["edges"][1]!)).toBe(def);
+  delete engine["edges"][0]!.mode;
+  await sync(false);
+  expect(lines()).toEqual([]);
+  await sync(true);
+  expect(lines()).toEqual(expected);
+  expect(engine["nodes"]).toHaveLength(8);
+  engine["visibleLinkTypes"].clear();
+  frontmatter.set(anchor.id, { related: ["[[B]]"] });
+  engine.refreshEmbeddedVisibleLinkTypeEdgesForSourcePath(anchor.id);
+  expect(lines()).toEqual(expected.slice(0, 1));
+  engine["visibleLinkTypes"].add(def.definitionId);
+  for (const key of engine["embeddedGraphContainers"].keys()) engine["addEmbeddedVisibleLinkTypeEdges"](key);
+  expect(lines()).toEqual(expected);
+});
+
+it.each(["release", "blur", "leave", "escape"])("R9i reveals a Lens target through %s", async end => {
+  const f = await dragFixture();
+  const { engine, child, lens, drop, write } = f;
+  const source = external(f);
+  const { x, y } = engine["getRenderedNodeCenter"](child);
+  const key = child.id + "::" + lens.definitionId;
+  const left = x + 140;
+  const badge = { dataset: { o3ExpansionKey: key }, getBoundingClientRect: () =>
+    ({ left, top: y, right: left + 20, bottom: y + 20, width: 20, height: 20 }) };
+  vi.stubGlobal("document", { elementFromPoint: () => null });
+  try {
+    Object.assign(engine, { findBadgeDropTargetAtClientPosition: GraphEngine.prototype["findBadgeDropTargetAtClientPosition"],
+      badgeOverlay: { querySelectorAll: () => [badge] }, retainedBadges: new Map([[key, { node: child, definition: lens, badgeEl: badge }]]) });
+    engine["onMouseDown"](mouse(source.x, source.y));
+    expect(engine["findBadgeDropTargetAtClientPosition"](left, y, source.id)).toBeNull();
+    engine["onMouseMove"](mouse(x, y));
+    expect(engine["dragBadgeRevealNodeId"]).toBe(child.id);
+    engine["draggedNodeOriginPositions"].set(f.anchor.id, { x: 200, y: 200 });
+    expect(engine["shouldShowNodeBadges"](f.anchor)).toBe(false);
+    engine["draggedNodeOriginPositions"].delete(f.anchor.id);
+    engine["onMouseMove"](mouse(left - 40, y));
+    expect(engine["shouldShowNodeBadges"](child)).toBe(true);
+    expect(engine["findBadgeDropTargetAtClientPosition"](left - 40, y, source.id)).toBeNull();
+    engine["onMouseMove"](mouse(left, y));
+    if (end === "blur") engine["onContainerBlurBound"]();
+    if (end === "escape") engine["onContainerKeyDown"]({ key: "Escape" } as KeyboardEvent);
+    if (end === "leave") engine["onMouseMove"](mouse(-10, -10));
+    if (end !== "release") expect(engine["dragBadgeRevealNodeId"]).toBeNull();
+    engine["onMouseUp"](end === "leave" ? mouse(-10, -10) : mouse(left, y));
+    await Promise.all(drop.mock.results.map(r => r.value));
+    expect(engine["dragBadgeRevealNodeId"]).toBeNull();
+    expect(drop).toHaveBeenCalledTimes(end === "release" ? 1 : 0);
+    expect(write).toHaveBeenCalledTimes(end === "release" ? 1 : 0);
+  } finally { vi.unstubAllGlobals(); }
+});

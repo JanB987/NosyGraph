@@ -3192,7 +3192,7 @@ export class BasesGraphSettingTab extends PluginSettingTab {
 
     const legacyEl = this.addAdvancedSettingsSection(advancedEl, "Compatibility · Overlay, Visible and direction", "Older project and LinkType notes can still use these fields. Manage active LinkTypes together in Project options.");
     this.addGraphPropertySetting(legacyEl, "Overlay LinkTypes", "Older activation list read alongside Active LinkTypes.", "activeOverlayLinkTypes");
-    this.addGraphPropertySetting(legacyEl, "Visible LinkTypes", "Older project selectors read as part of LinkType activation.", "visibleLinkTypes");
+    this.addGraphPropertySetting(legacyEl, "Visible LinkTypes", "Activates LinkTypes and keeps ordinary lines visible in the project Graph and its Graph Lenses.", "visibleLinkTypes");
     this.addGraphPropertySetting(legacyEl, "Visible LinkType line style", "Older line style for connections between visible nodes.", "visibleLinkTypeLineStyle");
     this.addLinkTypePropertySetting(legacyEl, "Legacy relationship direction", "YAML property used as a fallback for arrow direction when a LinkType has no explicit Arrow direction property. It does not control relationship discovery.", "direction");
 

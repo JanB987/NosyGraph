@@ -135,7 +135,7 @@ it("reveals all project types only on selection or show-all", () => {
       draggedNode: false, selected: false, showAll: false, dragRevealTarget: false, hasRelationships: false };
     expect(policy.shouldShowNodeBadges(input)).toBe(false);
     expect(policy.shouldShowBadge(input)).toBe(false);
-    expect(policy.shouldShowBadge({ ...input, dragging: true, dragRevealTarget: true })).toBe(false);
+    expect(policy.shouldShowBadge({ ...input, dragging: true, dragRevealTarget: true })).toBe(true);
     expect(policy.shouldShowBadge({ ...input, selected: true })).toBe(true);
     expect(policy.shouldShowBadge({ ...input, showAll: true })).toBe(true);
     expect(policy.shouldShowBadge({ ...input, project: false })).toBe(false);

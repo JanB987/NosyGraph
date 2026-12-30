@@ -173,7 +173,10 @@ export async function saveProjectSelection(app: App, draft: SelectionDraft, sett
       const grouped = gantt?.group(content) ?? content;
       const preferred = prefs?.aliases.size ? patchFields(grouped, prefs.aliases, prefs.updates) : grouped;
       const initial = patch?.aliases.size ? patchFields(preferred, patch.aliases, patch.updates) : preferred;
-      const next = links ? patchFields(initial, aliases, inherited ? {} : { [keys.activeLinkTypes]: refs(ids) }) : initial;
+      const next = links ? patchFields(initial, aliases, inherited ? {} : {
+        [keys.activeLinkTypes]: refs(ids),
+        ...(base.hasVisible ? { [keys.visibleLinkTypes]: refs(base.visibleIds.filter(id => ids.includes(id))) } : {})
+      }) : initial;
       const scheduled = lanes ? patchFields(next, selectionKeys(keys, "ganttSchedules"),
         lanes.inherited ? {} : { [keys.ganttSchedules]: refs(lanes.ids) }) : next;
       const groupRefs = (draft: GroupDraft) => draft.ids.map(id => {

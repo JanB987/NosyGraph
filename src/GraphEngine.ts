@@ -1349,7 +1349,10 @@ export class GraphEngine {
   private onNativeDragEndBound = (e: DragEvent) => this.onNativeDragEnd(e);
   private onContainerKeyDownBound = (e: KeyboardEvent) => this.onContainerKeyDown(e);
   private onContainerKeyUpBound = (e: KeyboardEvent) => this.onContainerKeyUp(e);
-  private onContainerBlurBound = () => this.releaseShortcuts();
+  private onContainerBlurBound = () => {
+    if (this.isDraggingNode || this.pressedNode) this.finishNativeGraphDrag(false);
+    this.releaseShortcuts();
+  };
   private onGraphTabFocusBound = (event: FocusEvent) => {
     if (event.target === this.container) this.onGraphTabInteraction?.();
   };
@@ -1396,6 +1399,10 @@ export class GraphEngine {
   }
 
   private onContainerKeyDown(e: KeyboardEvent): void {
+    if (e.key === "Escape" && this.isDraggingNode) {
+      this.finishNativeGraphDrag(false);
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.key === "AltGraph") this.simulationFrozenByHotkey = false;
     if (shortcutPopup(this.container?.ownerDocument) || this.isEditableKeyboardTarget(e.target)
         || this.isEditableKeyboardTarget(this.container?.ownerDocument?.activeElement ?? null)) return;
@@ -2283,19 +2290,24 @@ export class GraphEngine {
   }
 
   private getVisibleEdgeCandidates(container?: EmbeddedGraphContainerState): EdgeCandidate[] {
-    if (container?.linkTypeId) {
-      const explicit = this.resolveEdgeCandidates(container.visibleLinkTypes,
-        [...container.linkTypes, ...(container.visibleLinkTypeDefinitions ?? [])]);
-      const ids = new Set(explicit.map(candidate => candidate.definition?.definitionId));
-      return explicit.concat(this.getSelectedEdgeCandidates().filter(({ definition }) =>
-        definition && this.renderVisibilityPolicy.allowsOrdinaryConnection(definition) && !ids.has(definition.definitionId)));
+    if (!container) return this.resolveEdgeCandidates(this.visibleLinkTypes, [
+      ...(this.edgeLinkTypeDefinitions ?? this.activeNodeBadgeLinkTypes ?? []),
+      ...(this.visibleNodeBadgeLinkTypes ?? [])
+    ]);
+    const candidates = this.resolveEdgeCandidates(container.visibleLinkTypes,
+      [...container.linkTypes, ...(container.visibleLinkTypeDefinitions ?? [])]);
+    const ids = new Set(candidates.map(candidate => candidate.definition?.definitionId));
+    const inherited = this.menuOptions?.projectBadges?.() && this.visibleLinkTypes.size
+      ? this.getVisibleEdgeCandidates() : [];
+    if (container.linkTypeId) inherited.push(...this.getSelectedEdgeCandidates().filter(({ definition }) =>
+      definition && this.renderVisibilityPolicy.allowsOrdinaryConnection(definition)));
+    for (const candidate of inherited) {
+      const id = candidate.definition?.definitionId;
+      if (!id || ids.has(id)) continue;
+      ids.add(id);
+      candidates.push(candidate);
     }
-    return container
-      ? this.resolveEdgeCandidates(container.visibleLinkTypes, [...container.linkTypes, ...(container.visibleLinkTypeDefinitions ?? [])])
-      : this.resolveEdgeCandidates(this.visibleLinkTypes, [
-        ...(this.edgeLinkTypeDefinitions ?? this.activeNodeBadgeLinkTypes ?? []),
-        ...(this.visibleNodeBadgeLinkTypes ?? [])
-      ]);
+    return candidates;
   }
 
   private isVisibleEdgeProperty(property: string): boolean {
@@ -2481,7 +2493,9 @@ export class GraphEngine {
 
   private addEmbeddedVisibleLinkTypeEdges(containerKey: string): void {
     const container = this.embeddedGraphContainers.get(containerKey);
-    if (!container || (!container.linkTypeId && !container.visibleLinkTypes.length) || container.memberIds.size === 0) return;
+    if (!container || container.memberIds.size === 0) return;
+    const candidates = this.getVisibleEdgeCandidates(container);
+    if (!candidates.length) return;
 
     const seen = new Set(
       this.edges.map((edge) =>
@@ -2490,7 +2504,7 @@ export class GraphEngine {
     );
     const context = this.buildVisibleLinkTypeEdgeContext(
       Array.from(container.memberIds),
-      this.getVisibleEdgeCandidates(container)
+      candidates
     );
     this.addVisibleLinkTypeEdgesForContext(seen, context);
   }
@@ -2680,8 +2694,11 @@ export class GraphEngine {
     const scopes = this.getVisibleEdgeScopesForLinkType(linkType);
     const before = this.edges.length;
     this.edges = this.edges.filter((edge) => {
-      if (edge.mode !== "visible" || this.getSourcePathForNodeId(edge.from) !== fromPath
-        || this.getSourcePathForNodeId(edge.to) !== toPath) return true;
+      if (this.getSourcePathForNodeId(edge.from) !== fromPath || this.getSourcePathForNodeId(edge.to) !== toPath) return true;
+      // Full draws can satisfy the persistent line with a canonical root edge.
+      const canonical = !edge.mode && !edge.relationship && !edge.linkType && !this.nodeMap.get(edge.from)?.stateOwnerPath
+        && this.menuOptions?.projectBadges?.() && this.isVisibleEdgeProperty(edge.type);
+      if (!canonical && edge.mode !== "visible") return true;
       const scope = scopes.find(({ candidate, nodeIdsByPath }) =>
         candidate.property === (edge.linkType ?? edge.type)
         && (!edge.definitionId || edge.definitionId === candidate.definition?.definitionId)
@@ -2793,7 +2810,6 @@ export class GraphEngine {
         if (eligible !== edge) refreshed = true;
         return eligible ? [eligible] : [];
       });
-      if (!container.linkTypeId && !container.visibleLinkTypes.length) continue;
       const candidates = this.getVisibleEdgeCandidates(container);
       if (changedProperties.size && candidates.length
         && !candidates.some((candidate) => candidate.readProperties.some((property) => changedProperties.has(property)))) continue;
@@ -2905,6 +2921,7 @@ export class GraphEngine {
     if (instanceId) {
       const container = this.embeddedGraphContainers.get(instanceId);
       return container?.linkTypes.find(matches) ?? container?.visibleLinkTypeDefinitions?.find(matches)
+        ?? this.menuOptions?.projectBadges?.()?.find(matches)
         ?? (container?.linkTypeId ? this.activeNodeBadgeLinkTypes.find(matches) : undefined);
     }
     return this.activeNodeBadgeLinkTypes.find(matches)
@@ -5693,9 +5710,11 @@ export class GraphEngine {
     const parentContainer = originNode.embeddedInstanceId
       ? this.embeddedGraphContainers.get(originNode.embeddedInstanceId)
       : undefined;
-    const visibleLinkTypes = parentContainer?.visibleLinkTypes ?? Array.from(this.visibleLinkTypes);
+    // Project selectors are merged live. Snapshot only local or standalone choices.
+    const project = this.menuOptions?.projectBadges?.();
+    const visibleLinkTypes = parentContainer?.visibleLinkTypes ?? (project ? [] : Array.from(this.visibleLinkTypes));
     const visibleLinkTypeDefinitions = parentContainer?.visibleLinkTypeDefinitions
-      ?? this.visibleNodeBadgeLinkTypes;
+      ?? (project ? [] : this.visibleNodeBadgeLinkTypes);
     const ownerPath = (parentContainer
       ? this.getEmbeddedGraphPersistenceContext(parentContainer).ownerGraphPath
       : originNode.stateOwnerPath) ?? this.menuOptions.getMembershipOwnerPath?.();
@@ -10310,6 +10329,7 @@ export class GraphEngine {
     this.isAltPressed = e.altKey;
     this.updateGraphLensCursor(e.clientX, e.clientY);
     if (!this.isClientPointInsideContainer(e.clientX, e.clientY)) {
+      this.setDragBadgeRevealNodeId(null);
       this.clearNodeHoverPreview();
       return;
     }
@@ -10678,6 +10698,10 @@ export class GraphEngine {
   }
 
   private finishNativeGraphDrag(keepGraphPosition: boolean): void {
+    if (this.dragHoldTimer !== null) {
+      window.clearTimeout(this.dragHoldTimer);
+      this.dragHoldTimer = null;
+    }
     if (keepGraphPosition) {
       this.persistDraggedNodePositions({ excludeNodeIds: this.repositioningPinnedNodeIds });
       this.finishPinnedNodeRepositioning();
@@ -10926,19 +10950,18 @@ export class GraphEngine {
     const badgeDropTarget = this.findBadgeDropTargetAtClientPosition(clientX, clientY, draggedNodeId);
     if (badgeDropTarget?.nodeId) return badgeDropTarget.nodeId;
 
+    const excluded = this.getDraggedNodeIdSet(draggedNodeId);
+    const hoveredNode = this.findActualNodeAtScreenPosition(clientX, clientY, excluded);
+    if (hoveredNode && !excluded.has(hoveredNode.id)) return hoveredNode.id;
     if (
       this.dragBadgeRevealNodeId
-      && this.dragBadgeRevealNodeId !== draggedNodeId
+      && !excluded.has(this.dragBadgeRevealNodeId)
       && this.isClientPointInNodeBadgeRevealZone(this.dragBadgeRevealNodeId, clientX, clientY)
     ) {
       return this.dragBadgeRevealNodeId;
     }
 
-    const excluded = this.getDraggedNodeIdSet(draggedNodeId);
-    const hoveredNode = this.findActualNodeAtScreenPosition(clientX, clientY, excluded);
-    if (!hoveredNode) return null;
-    if (hoveredNode.id === draggedNodeId || excluded.has(hoveredNode.id)) return null;
-    return hoveredNode.id;
+    return null;
   }
 
   private getDraggedNodeIdSet(draggedNodeId: string): Set<string> {
@@ -10969,6 +10992,12 @@ export class GraphEngine {
       const expansionKey = element.dataset.o3ExpansionKey ?? "";
       if (!expansionKey.startsWith(`${nodeId}::`)) continue;
       const badgeRect = element.getBoundingClientRect();
+      if (!badgeRect.width || !badgeRect.height) continue;
+      // Preserve the reveal across the gap to a displaced group or compact strip.
+      const dx = badgeRect.left + badgeRect.width / 2 - rect.left - sx;
+      const dy = badgeRect.top + badgeRect.height / 2 - rect.top - sy;
+      const t = Math.min(1, Math.max(0, ((x - sx) * dx + (y - sy) * dy) / (dx * dx + dy * dy || 1)));
+      if (Math.hypot(x - sx - t * dx, y - sy - t * dy) <= 16) return true;
       if (
         clientX >= badgeRect.left - 16
         && clientX <= badgeRect.right + 16
@@ -10996,7 +11025,12 @@ export class GraphEngine {
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height / 2;
       const distance = Math.hypot(clientX - cx, clientY - cy);
-      if (!within && distance > 36) continue;
+      if (!within) continue;
+      const strip = this.badgeStrips?.get(this.retainedBadges.get(element.dataset.o3ExpansionKey ?? "")?.node.id ?? "");
+      if (strip) {
+        const clip = strip.getBoundingClientRect();
+        if (clientX < clip.left || clientX > clip.right || clientY < clip.top || clientY > clip.bottom) continue;
+      }
       if (distance >= bestDistance) continue;
       bestDistance = distance;
       best = element;
@@ -12621,7 +12655,8 @@ export class GraphEngine {
   private getBadgeLinkTypesForNode(node: GraphNode): O3LinkType[] {
     const container = node.embeddedInstanceId ? this.embeddedGraphContainers.get(node.embeddedInstanceId) : undefined;
     return this.badgeDefinitionsForHost(container,
-      !node.embeddedInstanceId || this.graphStore.isNodeSelected(node.id) || this.showAllLinkTypeBadgesHeld);
+      !node.embeddedInstanceId || this.graphStore.isNodeSelected(node.id) || this.showAllLinkTypeBadgesHeld
+        || (this.isDraggingNode && this.dragBadgeRevealNodeId === node.id));
   }
 
   private getPersistableBadgeLinkTypesForNode(node: GraphNode): O3LinkType[] {

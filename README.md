@@ -2,7 +2,7 @@
 
 Open one Obsidian project as Markdown, Graph or Gantt. Explore relationships in Graph, then switch to Gantt to schedule the same notes. Dates and links live in Markdown properties.
 
-**[0.4.1](docs/releases/0.4.1.md) is a desktop prerelease.** It requires **Obsidian 1.5.3 or later**. Mobile users should stay on [0.3.1](docs/releases/0.3.1.md). If you use Groups for Graph styling, [back up your vault and migrate those rules manually](docs/upgrade.md#from-published-031) before using Gantt Groups.
+**[0.4.2](docs/releases/0.4.2.md) is a desktop release.** It requires **Obsidian 1.5.3 or later**. Mobile users should stay on [0.3.1](docs/releases/0.3.1.md). If you use Groups for Graph styling, [back up your vault and migrate those rules manually](docs/upgrade.md#from-published-031) before using Gantt Groups.
 
 [Quick start](#quick-start) · [Project options](#project-options) · [Gantt](#gantt) · [Graph features](#features) · [Property reference](#note-types) · [Changelog](CHANGELOG.md) · [Release checks](docs/releases/next-release-guide.md)
 
@@ -58,7 +58,7 @@ Open **Project options…** on Launch. Use **LinkTypes**, **Groups**, **Style Ru
 
 ### Project LinkTypes
 
-**Project options → LinkTypes** sets the available badges for the whole project, including nested Lenses. NosyGraph combines `activeLinkTypes` with older `visibleLinkTypes` and `activeOverlayLinkTypes` lists. Saving a changed selection consolidates the choices into `activeLinkTypes`. To clear all three lists, choose **Remove project selection** and **Save project changes**. With no entries, the project has no badges. Plugin defaults apply separately to [standalone Graphs](#graph-capable-note).
+**Project options → LinkTypes** sets the available badges for the whole project, including nested Lenses. NosyGraph combines `activeLinkTypes` with older `visibleLinkTypes` and `activeOverlayLinkTypes` lists. Saving a changed selection writes `activeLinkTypes` and keeps visible references for retained choices. Graph links in `visibleLinkTypes`, including those with `ganttRole: blockedAnd`, keep their lines between existing nodes in the project Graph and its Graph Lenses, even with badges hidden. To clear all three lists, choose **Remove project selection** and **Save project changes**. With no entries, the project has no badges. Plugin defaults apply separately to [standalone Graphs](#graph-capable-note).
 
 Vault-wide settings generally save automatically. For identifiers choose **Tag**, **Note link** or **Custom value**, review **Preview**, then **Apply**. Changing recognition rules does not rewrite existing notes.
 
@@ -223,7 +223,7 @@ In a Lens LinkType, **Lens view** defaults to **Same as host**. Choose **Graph**
 
 The opening Lens determines membership. The [project selection](#project-linktypes) determines which badges are available, even when a member has its own settings or the Lens defines `lensLinkTypes`. Each supported, valid LinkType appears once per node or task, even without targets.
 
-**Graph** shows badges on selected nodes. Hold **B** (the default badge shortcut) to reveal them across the active view, including nested Graph Lenses and unselected drop targets. Releasing the key or leaving the view hides unselected badges and keeps open Lenses intact.
+**Graph** shows badges on selected nodes. Hold **B** (the default badge shortcut) to reveal them across the active view, including nested Graph Lenses and unselected drop targets. During a node drag, hover over a target to reveal its badges without the shortcut. Move onto a badge and release to toggle the relationship. Escape cancels the drag.
 
 In a Graph Lens inside Gantt, click the card background to select, Shift-click to toggle additional cards, or click empty space to clear. The title opens the note. **Gantt task rows** keep badges visible on the designated **Badge Schedule** without selection or a held key.
 
@@ -348,7 +348,7 @@ A graph note is a persistent graph view. It defines the graph's roots and active
 | `rootNodeProperties` | List of property names | Linked notes under these properties are resolved as root nodes. |
 | `activeLinkTypes` | List of LinkType note links | Project selection for Graph, Gantt and nested Lenses. Omitted or empty means no badges unless legacy lists supply entries. |
 | `activeOverlayLinkTypes` | List of LinkType note links | Legacy Overlay selection. Review together with active and Visible lists. |
-| `visibleLinkTypes` | List of LinkType note links, keys, or properties | Legacy Visible selection. Use Project options to review activation. |
+| `visibleLinkTypes` | List of LinkType note links, keys, or properties | Keeps Graph connections visible between existing members, including Gantt dependencies. |
 | `ganttSchedules` | Ordered Schedule links | Omit to inherit. An explicit `[]` yields No mappings. |
 | `activeGroups` | Group links | Available Gantt levels. Omitted and `[]` both supply no linked levels. Retain the paths of definitions referenced by saved layouts. |
 | `activeStyleRules` | Style Rule links | Graph color and icon priority, highest first. |
@@ -592,7 +592,7 @@ The plugin manifest uses the id `nosygraph`, the name `NosyGraph`, and Jan Bergh
 
 ## Release Status
 
-See the [0.4.1 prerelease notes](docs/releases/0.4.1.md), [changelog](CHANGELOG.md) and [prerelease checklist](docs/releases/next-release-guide.md). The 0.4.0 baseline passed automated Windows checks on Obsidian 1.5.3 and 1.16.2.
+See the [0.4.2 release notes](docs/releases/0.4.2.md), [changelog](CHANGELOG.md) and [release checklist](docs/releases/next-release-guide.md). The 0.4.0 baseline passed automated Windows checks on Obsidian 1.5.3 and 1.16.2.
 
 The following checks are planned before submission to the Obsidian Community Plugins directory.
 
