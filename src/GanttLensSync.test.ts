@@ -65,7 +65,7 @@ function element(doc: any = {}, options: any = {}): any {
   const children: any[] = [], classes = new Set();
   const listeners = new Map<string, Function>();
   const el: any = {
-    listeners, querySelector: () => null, setPointerCapture() {}, hasPointerCapture: () => false, remove() {},
+    listeners, querySelector: (selector: string) => children.find(c => "." + c.cls === selector) ?? null, setPointerCapture() {}, hasPointerCapture: () => false, remove() {},
     removeEventListener(name: string) { listeners.delete(name); },
     cls: typeof options === "string" ? options : options.cls, text: options.text, attr: options.attr,
     children, classes, dataset: {}, ownerDocument: doc, style: { setProperty() {}, removeProperty() {} },
@@ -683,9 +683,11 @@ it("R9e.8 pans a nested left and two automatic badges between sides and one scro
   expect(before.style.top).toBe(automatic.style.top);
   place(600, 200);
   expect(rail.classes.has("ngt-scroll-strip")).toBe(true);
-  expect(line.style.minHeight).toBe("max(var(--ngt-row), 86px)");
+  expect(line.style.minHeight).toBe("max(var(--ngt-row), 92px)");
   expect(parseFloat(automatic.style.left)).toBeGreaterThan(parseFloat(before.style.left));
+  const reset = vi.spyOn(rail.style, "removeProperty");
   place(600, 500);
+  expect(reset).toHaveBeenCalledWith("transform");
   expect(line.style.minHeight).toBe("max(var(--ngt-row), 75px)");
   expect(rail.classes.has("ngt-scroll-strip")).toBe(false);
   place(0, 1800);
@@ -703,6 +705,12 @@ it("V3e keeps mixed groups on the timeline across nested rows, reveal and pan", 
   g.scroll.clientWidth = 1400;
   g.view.timeline.render();
   const rail = (i: number) => g.lines()[i].children[1].children;
+  const first = g.lines()[0];
+  expect(first.dataset.hasGrip).toBe("true");
+  expect(rail(0)[0].style.top).toBe("calc(var(--center-y) - var(--half) - 49px)");
+  for (const grip of first.children.filter((child: any) => child.cls === "ngt-grip")) grip.remove();
+  g.view.timeline.draw();
+  expect(first.dataset.hasGrip).toBeUndefined();
   expect(rail(0).map((el: any) => el.style.top).slice(0, 3)).toEqual(["calc(var(--center-y) - var(--half) - 29px)", "calc(var(--center-y) + var(--half) + 4px)", "calc(var(--center-y) - 12.5px)"]);
   expect(rail(0)).toHaveLength(3);
   const control = rail(2)[2].children[0];
@@ -1600,6 +1608,7 @@ it("V4c renders ordered lanes once per occurrence and isolates endpoints and anc
   expect(c.lanes.map((l: any) => l.ancestorMidpoint)).toEqual(a.lanes.map((l: any) => (l.start + l.end) / 2));
   note("One.md").ganttSchedules = [];
   await g.view.refresh();
+  expect(g.lines()[0].dataset.hasGrip).toBe("true");
   expect(g.lines()[0].children.filter((c: any) => c.cls === "ngt-grip").map((b: any) => b.disabled)).toEqual([true, true]);
   expect(g.view.rows[0].lanes).toMatchObject([{ schedule: "none", start: undefined, end: undefined }]);
 });
@@ -3095,6 +3104,9 @@ it.each([false, true])("R2f.3 resumes the original offset with current stationar
   const redraw = t.redrawConnections = vi.fn();
   const { bar, source } = start(true);
   const grips = source.children.filter((c: any) => c.cls === "ngt-grip");
+  const visuals = [h.status, bar, ...grips];
+  expect(source.dataset.hasGrip).toBe("true");
+  expect(visuals.every(el => el.classes.has("ngt-drag-through"))).toBe(true);
   const clear = [bar, ...grips].map(el => vi.spyOn(el.style, "removeProperty"));
   key(freeze, true);
   key("Shift");
@@ -3117,6 +3129,7 @@ it.each([false, true])("R2f.3 resumes the original offset with current stationar
   key(freeze, true);
   expect(h.status.textContent).not.toContain("Exact alignment");
   drop(134);
+  expect(visuals.some(el => el.classes.has("ngt-drag-through"))).toBe(false);
   expect(save).toHaveBeenCalledOnce();
   expect(save.mock.calls[0][0].map((c: any) => c.value)).toEqual(["2026-03-03T09:15:00", "2026-03-03T12:45:00"]);
   expect(save.mock.calls[0][1]?.options.bars).toBe(false);
@@ -3149,6 +3162,7 @@ it("R2f.3 rejects vanished targets, wrong lanes and interrupted links without re
     key(freeze, true);
     expect(button.classes.has("ngt-drop-target")).toBe(false);
     expect(h.movingBar).toBe(false);
+    expect([h.status, ...source.children].some(el => el.classes.has("ngt-drag-through"))).toBe(false);
     expect(h.status.dataset.preview).toBeUndefined();
   }
   await g.settle();

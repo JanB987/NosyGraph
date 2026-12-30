@@ -80,6 +80,14 @@ export class LinkTypeDefinitions {
     private linkTypePropertyKeys: LinkTypePropertyKeys,
     private current: () => boolean) {}
 
+  private validMapping() {
+    const keys = this.linkTypePropertyKeys;
+    if (!keys || typeof keys !== "object" || Object.keys(DEFAULT_LINK_TYPE_PROPERTY_KEYS).some(k => !Object.prototype.hasOwnProperty.call(keys, k))) return false;
+    const names: unknown[] = Object.values(keys);
+    return names.every((name): name is string => typeof name === "string" && !!name.trim()) &&
+      validIdentifier(this.noteTypeIdentifiers.linkType, this.app, names);
+  }
+
   private check() {
     if (!this.current()) throw new Error("Editor or project changed. Reopen LinkTypes.");
   }
@@ -97,7 +105,7 @@ export class LinkTypeDefinitions {
 
   async create(payload: CreateLinkTypePayload) {
     this.check();
-    if (!validIdentifier(this.noteTypeIdentifiers.linkType, this.app, Object.values(this.linkTypePropertyKeys))) {
+    if (!this.validMapping()) {
       throw new Error("Resolve the LinkType identifier conflict in Note identifiers.");
     }
     const derive = optionalAliases(this.linkTypePropertyKeys, this.noteTypeIdentifiers?.linkType.property ?? "o3LinkType", "deriveParentDates");
@@ -228,7 +236,7 @@ export class LinkTypeDefinitions {
 
   async update(linkType: O3LinkType, payload: CreateLinkTypePayload, original?: string): Promise<void> {
     this.check();
-    if (!validIdentifier(this.noteTypeIdentifiers.linkType, this.app, Object.values(this.linkTypePropertyKeys))) {
+    if (!this.validMapping()) {
       throw new Error("Resolve the LinkType identifier conflict in Note identifiers.");
     }
     const derive = optionalAliases(this.linkTypePropertyKeys, this.noteTypeIdentifiers?.linkType.property ?? "o3LinkType", "deriveParentDates");

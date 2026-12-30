@@ -10727,7 +10727,7 @@ export class GraphEngine {
       if (dragData !== undefined) {
         dragManager.onDragStart(event, dragData);
       }
-    } catch (error) {
+    } catch {
       if (this.debugEnabled) {
         console.warn("[GraphEngine] Obsidian drag manager failed.");
       }
@@ -10745,7 +10745,7 @@ export class GraphEngine {
     try {
       const image = this.getTransparentDragImage();
       transfer.setDragImage(image, 0, 0);
-    } catch (error) {
+    } catch {
       if (this.debugEnabled) {
         console.warn("[GraphEngine] Failed to set transparent drag image.");
       }
@@ -12479,7 +12479,7 @@ export class GraphEngine {
         this.previewProjectSettings(this.previewValues, this.previewCurrent);
       }
       (this.previewScene ?? this).draw();
-    } catch (error) {
+    } catch {
       console.error("[GraphEngine] render error");
     }
   }

@@ -3,7 +3,7 @@ import { frontmatterMatchesIdentifier, identifierYaml, validIdentifier } from ".
 import { queueGraphDocumentMutation } from "./GraphDocumentMutationQueue";
 import { header, patchFields } from "./ProjectSelectionSave";
 
-import { checkFields, groupAliases, groupFields, linkedDefinition, definition } from "./GroupSelection";
+import { checkFields, groupAliases, groupFields, parseLinkedDefinition, parseStyleRule } from "./GroupSelection";
 import { normalizeGroupPropertyKeys } from "./NoteTypePropertyKeys";
 import { O3GraphGroup } from "./O3GraphGroup";
 import type { LensSettings } from "./gantt/LensRows";
@@ -71,7 +71,7 @@ export class GroupEditor extends Modal {
       : [assignment, direction, "assignmentProperty", "linkDiscoveryDirection"];
     if (!validIdentifier(id, this.app, names) || (file && !frontmatterMatchesIdentifier(data, id, this.app, file.path)))
       throw new Error("Check the identifier and reserved fields.");
-    const spec = file && !this.style ? linkedDefinition(this.app, file, data, this.settings) : undefined;
+    const spec = file && !this.style ? parseLinkedDefinition(this.app, file.path, data, this.settings) : undefined;
     const g = file && this.style ? new O3GraphGroup(file, data, keys) : undefined;
     const root = this.contentEl;
     const label = (text: string) => root.createDiv().createEl("label", { text: text + " " });
@@ -144,9 +144,8 @@ export class GroupEditor extends Modal {
           this.check();
           const check = () => {
             this.check();
-            const candidate = file ?? ({ path } as TFile);
-            if (!(this.style ? definition(this.app, candidate, fm, this.settings)
-              : linkedDefinition(this.app, candidate, fm, this.settings))) throw new Error("Invalid " + kind + " definition.");
+            if (!(this.style ? parseStyleRule(this.app, path, fm, this.settings)
+              : parseLinkedDefinition(this.app, path, fm, this.settings))) throw new Error("Invalid " + kind + " definition.");
           };
           check();
           if (!file) {

@@ -1,10 +1,14 @@
-# Upgrading to NosyGraph 0.4.0
+# Upgrading to NosyGraph 0.4.1
 
-[0.4.0](releases/0.4.0.md) is a desktop prerelease. This guide covers upgrades from [0.3.1](releases/0.3.1.md). Keep the two sets of plugin files in separately labelled folders outside your vault. If you have a fresh installation, start with the [three-note project](../README.md#quick-start).
+[0.4.1](releases/0.4.1.md) is a desktop prerelease. This guide covers upgrades from [0.3.1](releases/0.3.1.md). Keep the two sets of plugin files in separately labelled folders outside your vault. If you have a fresh installation, start with the [three-note project](../README.md#quick-start).
 
-**Upgrading from 0.3.1 requires manual migration if you used Groups for styling.** [Move those definitions and selections to Style Rules](#from-published-031) before using Gantt Groups. Automated tests on Windows with Obsidian 1.16.2 covered a fresh installation, an upgrade from published 0.3.1 and recovery from backup in disposable vaults.
+**Upgrading from 0.3.1 requires manual migration if you used Groups for styling.** [Move those definitions and selections to Style Rules](#from-published-031) before using Gantt Groups. For the 0.4.0 baseline, automated tests on Windows with Obsidian 1.16.2 covered a fresh installation, an upgrade from published 0.3.1 and recovery from backup in disposable vaults.
 
 **Desktop only, Obsidian 1.5.3 or later.** Stay on 0.3.1 if you need mobile access to NosyGraph.
+
+## From 0.4.0
+
+Back up your vault and close Obsidian. Replace all three plugin files together using the [0.4.1 release](https://github.com/JanB987/NosyGraph/releases/tag/0.4.1). Keep your existing `data.json`. Reopen the vault and check the version in Community plugins. This patch adds no migration. If you have already moved your styling to Style Rules, keep those selections.
 
 ## Before opening the build
 
@@ -25,7 +29,7 @@ Saved settings take precedence. For a configured **Note link** use a quoted link
 
 ## From published 0.3.1
 
-Check two settings after loading 0.4.0.
+Check two settings after loading 0.4.1.
 
 - **Root node properties** under defaults. An empty list without `rootDefaultsInitialized: true` gains the mapped root property and `rootNodes`, with duplicates removed. For example, mapping `rootNodes` to `members` enables both `members` and `rootNodes`. Clear the defaults after upgrading to opt out. An initialized empty list stays empty.
 - **Freeze** under shortcuts. Legacy **F** becomes **Alt**. Other saved letters and explicit overrides take precedence over the new default. Select **F** again to keep using it.

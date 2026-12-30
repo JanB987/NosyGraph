@@ -28,7 +28,7 @@ export function requestGraphBadgeInput(
   const reportRefresh = (refresh: () => void) => {
     try {
       refresh();
-    } catch (error) {
+    } catch {
       console.error("[GraphLinkInput] Failed to refresh a graph after saving badge input:");
     }
   };

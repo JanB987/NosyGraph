@@ -122,7 +122,7 @@ export function badgeCommands(context: BadgeContext, capabilities: BadgeCapabili
         await run();
       }
       return "handled";
-    } catch (error) {
+    } catch {
       console.error("Badge command failed");
       return "failed";
     }

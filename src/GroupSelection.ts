@@ -25,10 +25,10 @@ export function checkFields(settings: GroupSettings, data: Data) {
   }
   return keys;
 }
-export function linkedDefinition(app: App, file: TFile, data: Data, settings: LensSettings) {
+export function parseLinkedDefinition(app: App, path: string, data: Data, settings: LensSettings) {
   const ids = settings.noteTypeIdentifiers;
-  if (!frontmatterMatchesIdentifier(data, ids.group, app, file.path) ||
-    (ids.styleRule && frontmatterMatchesIdentifier(data, ids.styleRule, app, file.path))) return;
+  if (!frontmatterMatchesIdentifier(data, ids.group, app, path) ||
+    (ids.styleRule && frontmatterMatchesIdentifier(data, ids.styleRule, app, path))) return;
   const read = (key: string, fallback: string) => {
     const names = Object.keys(data).filter(k => [key.toLowerCase(), fallback.toLowerCase()].includes(k.trim().toLowerCase()));
     if (names.length > 1) throw new Error("Ambiguous Group property " + key);
@@ -47,15 +47,24 @@ export function linkedDefinition(app: App, file: TFile, data: Data, settings: Le
   if (!fields.length || fields.some(k => !validTaskGroupsKey(k, settings.graphPropertyKeys)) ||
     new Set(fields.map(k => k.toLowerCase())).size !== fields.length ||
     (direction !== "incoming" && direction !== "both" && direction !== "outgoing"))
-    throw new Error("Invalid assignmentProperty or linkDiscoveryDirection in " + file.path);
+    throw new Error("Invalid assignmentProperty or linkDiscoveryDirection in " + path);
   return { fields, direction } as const;
 }
 
-export function definition(app: App, file: TFile, data: Data, settings: GroupSettings) {
-  if (!frontmatterMatchesIdentifier(data, settings.noteTypeIdentifiers.styleRule, app, file.path) ||
-      frontmatterMatchesIdentifier(data, settings.noteTypeIdentifiers.group, app, file.path)) return;
-  const g = new O3GraphGroup(file, data, checkFields(settings, data));
+export function parseStyleRule(app: App, path: string, data: Data, settings: GroupSettings) {
+  if (!frontmatterMatchesIdentifier(data, settings.noteTypeIdentifiers.styleRule, app, path) ||
+      frontmatterMatchesIdentifier(data, settings.noteTypeIdentifiers.group, app, path)) return;
+  const g = O3GraphGroup.parse(data, checkFields(settings, data));
   if (g.property && (g.operator === "exists" || (["equals", "contains"].includes(g.operator) && String(g.value ?? "").trim()))) return g;
+}
+
+export function linkedDefinition(app: App, file: TFile, data: Data, settings: LensSettings) {
+  return parseLinkedDefinition(app, file.path, data, settings);
+}
+
+export function definition(app: App, file: TFile, data: Data, settings: GroupSettings) {
+  if (parseStyleRule(app, file.path, data, settings))
+    return new O3GraphGroup(file, data, settings.groupPropertyKeys);
 }
 
 export function groupEntries(raw: unknown): unknown[] {
@@ -67,7 +76,7 @@ export function groupReference(app: App, item: unknown, source: string) {
   const link = extractLinkPath(text);
   if (!link && /[[\]#|]/.test(text)) return;
   const [file] = resolveWikiLinkArray(app, [text], source);
-  if (!file || file.extension !== "md" || file.path === source) return;
+  if (!(file instanceof TFile) || file.extension !== "md" || file.path === source || app.vault.getAbstractFileByPath(file.path) !== file) return;
   const path = link ?? text;
   const full = path.replace(/\.md$/i, "") + ".md";
   const local = source.slice(0, source.lastIndexOf("/") + 1) + full;

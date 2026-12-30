@@ -1,4 +1,4 @@
-import type { App, TFile } from "obsidian";
+import { type App, TFile } from "obsidian";
 import { queueGraphDocumentMutation } from "../GraphDocumentMutationQueue";
 import { extractLinkPath } from "../linkResolver";
 import { readData } from "./DateChanges";
@@ -22,10 +22,11 @@ export function planDrop(row: Row, source: string[], destination: string[], add:
   const identities = new Map<string, TFile>([[task.path, task], [owner.path, owner]]);
   const resolve = (path: string) => {
     const file = app.vault.getAbstractFileByPath(path);
-    if (!file || !("extension" in file) || file.extension !== "md") throw changed(path);
-    identities.set(path, file as TFile);
-    return file as TFile;
+    if (!(file instanceof TFile) || file.path !== path || file.extension !== "md") throw changed(path);
+    identities.set(path, file);
+    return file;
   };
+  if (context.original !== context.signature()) throw changed(owner.path);
   for (const id of linked.keys()) resolve(id);
   const refs: (() => boolean)[] = [];
   const edits = new Map<TFile, Edit>();

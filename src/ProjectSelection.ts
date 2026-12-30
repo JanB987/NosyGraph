@@ -21,13 +21,17 @@ export function validTaskGroupsKey(name: string, keys: GraphPropertyKeys) {
     !(Object.keys(DEFAULT_GRAPH_PROPERTY_KEYS) as (keyof GraphPropertyKeys)[]).some(k => selectionKeys(keys, k).has(key));
 }
 
+function isRecord(value: unknown): value is Data {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 function entries(value: unknown, issues: string[], visible = false): string[] {
-  const values = Array.isArray(value) ? value : [value];
+  const values: unknown[] = Array.isArray(value) ? value : [value];
   return values.flatMap(item => {
-    if (visible && item && typeof item === "object" && !Array.isArray(item)) {
+    if (visible && isRecord(item)) {
       const names = Object.keys(item);
       if (names.length === 1 && ["property", "key", "name", "value", "path", "link"].includes(names[0]))
-        return entries((item as Data)[names[0]], issues, true);
+        return entries(item[names[0]], issues, true);
     }
     if (typeof item !== "string" || !item.trim()) {
       issues.push("Invalid LinkType selection entry");

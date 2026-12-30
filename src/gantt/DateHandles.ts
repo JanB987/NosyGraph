@@ -339,7 +339,6 @@ export class DateHandles {
     exact.checked = initial.exact;
     if (project) { movement.remove(); label.remove(); }
     const error = dialog.createDiv("ngt-warning");
-    error.style.setProperty("white-space", "pre-line");
     let displayed: { changes: Change[]; plan?: EditPlan } | undefined;
     const render = () => {
       displayed = undefined;
@@ -456,7 +455,7 @@ export class DateHandles {
     this.draggingGrip = !!key && !bar;
     if (this.draggingGrip) this.onGrip?.();
     const visuals = bar ? [this.status, bar.element, ...bar.pair.flatMap(g => this.buttons.get(id(g)) ?? [])] : [];
-    for (const el of visuals) el.style.setProperty("pointer-events", "none");
+    for (const el of visuals) el.addClass("ngt-drag-through");
     const x = event.clientX + sc.scrollLeft, y = event.clientY + sc.scrollTop;
     const toggle = !lead?.project && (event.ctrlKey || event.metaKey);
     if (!bar && key && !toggle && !this.selected.has(key)) this.select([key]);
@@ -509,7 +508,7 @@ export class DateHandles {
       this.switchBar = undefined;
       this.linking = false;
       clearLink();
-      for (const el of visuals) el.style.removeProperty("pointer-events");
+      for (const el of visuals) el.removeClass("ngt-drag-through");
       restoreGeometry();
       this.redraw = undefined;
       if (restore) this.held.clear();

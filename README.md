@@ -2,7 +2,7 @@
 
 Open one Obsidian project as Markdown, Graph or Gantt. Explore relationships in Graph, then switch to Gantt to schedule the same notes. Dates and links live in Markdown properties.
 
-**[0.4.0](docs/releases/0.4.0.md) is a desktop prerelease.** It requires **Obsidian 1.5.3 or later**. Mobile users should stay on [0.3.1](docs/releases/0.3.1.md). If you use Groups for Graph styling, [back up your vault and migrate those rules manually](docs/upgrade.md#from-published-031) before using Gantt Groups.
+**[0.4.1](docs/releases/0.4.1.md) is a desktop prerelease.** It requires **Obsidian 1.5.3 or later**. Mobile users should stay on [0.3.1](docs/releases/0.3.1.md). If you use Groups for Graph styling, [back up your vault and migrate those rules manually](docs/upgrade.md#from-published-031) before using Gantt Groups.
 
 [Quick start](#quick-start) · [Project options](#project-options) · [Gantt](#gantt) · [Graph features](#features) · [Property reference](#note-types) · [Changelog](CHANGELOG.md) · [Release checks](docs/releases/next-release-guide.md)
 
@@ -592,7 +592,7 @@ The plugin manifest uses the id `nosygraph`, the name `NosyGraph`, and Jan Bergh
 
 ## Release Status
 
-See the [0.4.0 prerelease notes](docs/releases/0.4.0.md), [changelog](CHANGELOG.md) and [prerelease checklist](docs/releases/next-release-guide.md). Automated Windows checks passed on Obsidian 1.5.3 and 1.16.2.
+See the [0.4.1 prerelease notes](docs/releases/0.4.1.md), [changelog](CHANGELOG.md) and [prerelease checklist](docs/releases/next-release-guide.md). The 0.4.0 baseline passed automated Windows checks on Obsidian 1.5.3 and 1.16.2.
 
 The following checks are planned before submission to the Obsidian Community Plugins directory.
 

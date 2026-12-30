@@ -201,7 +201,7 @@ export class O3GraphState {
       };
       this.migrateLegacyExpandedToGraphModel(legacyExpanded);
       this.normalizeGraphModel();
-    } catch (e) {
+    } catch {
       console.error("Failed to parse o3graph block:");
     }
   }

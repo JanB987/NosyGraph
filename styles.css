@@ -161,10 +161,6 @@ body {
   position: absolute;
   font-size: 10px;
   padding: 2px 6px;
-  background: var(--interactive-accent);
-  color: white;
-  border-radius: 10px;
-  cursor: pointer;
   pointer-events: auto;
   z-index: 10000;
   display: inline-flex;
@@ -383,7 +379,8 @@ body {
     width: 1px;
     height: 1px;
     overflow: hidden;
-    clip-path: inset(50%);
+    opacity: 0;
+    pointer-events: none;
   }
 
   .nosygraph-shortcuts :is(table, tbody) {
@@ -467,7 +464,7 @@ body {
   min-height:max(var(--ngt-row), calc(2 * var(--half) + 8px));
   align-items:center;
 }
-.ngt .ngt-row:has(.ngt-grip) {
+.ngt .ngt-row[data-has-grip] {
   --center-y:calc(50% + 9.5px);
   min-height:max(var(--ngt-row), calc(2 * var(--half) + 28px));
 }
@@ -501,8 +498,9 @@ body {
 .ngt-row [draggable="true"] { -webkit-user-drag:element; }
 .ngt-row :is(.ngt-bar,.ngt-marker,.ngt-undated-node)[draggable="true"] { cursor:grab; user-select:none; }
 .ngt-marker[draggable="true"]::before { content:""; position:absolute; inset:0 -4px; }
-.ngt-marker { width:4px; text-indent:8px; color:var(--text-normal); background:transparent; }
-.ngt-marker::after { content:""; position:absolute; inset:1px auto 1px -5px; width:10px; background:var(--interactive-accent); clip-path:polygon(0 0,100% 50%,0 100%); pointer-events:none; }
+.ngt-marker { width:4px; color:var(--text-normal); background:transparent; }
+.ngt-marker .ngt-marker-caption { position:absolute; left:8px; top:0; pointer-events:none; }
+.ngt-marker::after { content:""; position:absolute; top:1px; left:-5px; width:0; height:0; border-block:8px solid transparent; border-left:10px solid var(--interactive-accent); pointer-events:none; }
 .ngt-marker[data-milestone="finish"]::after { transform:scaleX(-1); }
 .ngt-bar[data-move-bar] { cursor:grab; user-select:none; touch-action:none; }
 .ngt-freeze .ngt-bar[data-move-bar] { cursor:alias; }
@@ -512,7 +510,7 @@ body {
 .ngt-badge-rail { position:sticky; left:var(--ngt-label); flex:none; height:100%; pointer-events:none; z-index:2; }
 .ngt-undated-node { position:absolute; box-sizing:border-box; width:12px; height:12px; border:2px solid var(--text-normal); background:var(--background-primary); transform:translateX(-50%) rotate(45deg); z-index:1; }
 .ngt-connections { position:absolute; top:0; width:calc(100% - var(--ngt-label)); height:100%; overflow:hidden; pointer-events:none; z-index:1; }
-.ngt-badge-rail .ngt-badges { pointer-events:auto; white-space:nowrap; position:absolute; display:flex; gap:4px; overflow-x:auto; height:36px; scrollbar-width:thin; overscroll-behavior-x:contain; }
+.ngt-badge-rail .ngt-badges { pointer-events:auto; white-space:nowrap; position:absolute; display:flex; gap:4px; overflow-x:auto; height:42px; overscroll-behavior-x:contain; }
 .ngt-badges > * { box-sizing:border-box; display:flex; align-items:center; gap:4px; flex:0 0 92px; min-width:0; height:25px; padding:0 5px; font-size:var(--font-ui-smaller); border-radius:5px; }
 .ngt-badges > span { background:var(--background-secondary); color:var(--text-muted); }
 .ngt-badges svg { width:13px; height:13px; display:block; }
@@ -532,8 +530,8 @@ body {
 .ngt-group-hint.is-above { top:8px; bottom:auto; }
 
 .ngt .ngt-row .ngt-badge-rail.ngt-scroll-strip {
-  align-self:center; height:36px; overflow-x:auto; overflow-y:hidden;
-  pointer-events:auto; scrollbar-width:thin; overscroll-behavior-x:contain;
+  align-self:center; height:42px; overflow-x:auto; overflow-y:hidden;
+  pointer-events:auto; overscroll-behavior-x:contain;
 }
 .ngt .ngt-scroll-strip .ngt-badges { overflow:visible; }
 .ngt-badges > .ngt-drop-target { outline:2px solid var(--interactive-accent); outline-offset:-2px; background:var(--background-modifier-hover); }
@@ -645,7 +643,8 @@ body {
   box-shadow:var(--shadow-s);
 }
 .ngt-editor input[type="checkbox"] { width:auto; }
-.ngt-editor .ngt-warning { max-height:35vh; overflow:auto; }
+.ngt :is(.ngt-selection,.ngt-bar,.ngt-grip).ngt-drag-through { pointer-events:none; }
+.ngt-editor .ngt-warning { white-space:pre-line; max-height:35vh; overflow:auto; }
 
 .ngt-related-match .ngt-name { box-shadow: inset 0 0 0 2px var(--interactive-accent); }
 
@@ -729,7 +728,7 @@ body {
 .ng-link-dialog .ng-group-types td:nth-child(2) { overflow-wrap: anywhere; }
 .ng-link-dialog table.ng-schedules { min-width: 62rem; }
 .ng-link-dialog .ng-schedules tr[draggable="true"] { cursor: grab; }
-.modal.ng-link-dialog:has(.ng-graph-panel:not([hidden])) {
+.modal.ng-link-dialog.ng-graph-active {
   width: min(96vw, 36rem);
   margin-inline-start: auto;
   margin-inline-end: 2vw;

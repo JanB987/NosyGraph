@@ -315,6 +315,8 @@ it("renders fixed labels, bars and markers with independent live scroll and zoom
   const [tools, scroll] = root.children;
   const lines = scroll.children[0].children.filter((child: any) => child.cls === "ngt-row");
   expect(lines.map((line: any) => line.children[1]?.cls)).toEqual(["ngt-bar", "ngt-marker", "ngt-undated-node"]);
+  expect(lines.every((line: any) => !line.dataset.hasGrip)).toBe(true);
+  expect(lines[1].children[1].children[0].cls).toBe("ngt-marker-caption");
   expect(lines[0].children[1].style.width).toBe("88px");
   first.highlight("B/X.md");
   expect(lines[1].addClass).toHaveBeenCalledWith("ngt-active");

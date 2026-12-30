@@ -44,7 +44,7 @@ export class ObsidianGraphLinkInputHandler {
         try {
           return Boolean(targetFile && getGraphMarkdownFile(this.app, request.target.path) === targetFile
             && request.isCurrent());
-        } catch (error) {
+        } catch {
           console.error("[GraphLinkInput] Failed to verify the target or LinkType:");
           return false;
         }
@@ -224,7 +224,7 @@ class GraphLinkInputModal extends Modal {
     let pasted: GraphNoteLinkPasteRow[] | undefined;
     try {
       pasted = this.readPaste(text, source);
-    } catch (error) {
+    } catch {
       this.inputEl.value = this.query;
       this.messageEl.setText("Could not preview the pasted note links.");
       console.error("[GraphLinkInput] Failed to preview pasted links:");
@@ -472,7 +472,7 @@ class GraphLinkInputModal extends Modal {
       this.recordResult(result);
       this.applyResult(pending, result);
       if (!this.inputClosed && rows.every((row) => !this.canSubmitRow(row) && (row.status === "added" || row.status === "already-present"))) this.close();
-    } catch (error) {
+    } catch {
       console.error("[GraphLinkInput] Failed to submit badge input:");
       new Notice(this.needsReopen ? "The note or LinkType changed. Reopen the badge input." : "Failed to save badge input.");
     } finally {

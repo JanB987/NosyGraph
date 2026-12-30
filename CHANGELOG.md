@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 - Desktop prerelease
+
+- Validate Group and Style Rule definitions before creating files. Recheck linked Markdown files when moving tasks between groups.
+- Check LinkType property names and legacy project selections before using them.
+- Keep badge controls reachable with wide system scrollbars. Preserve milestone labels and row spacing as date handles appear and disappear.
+- Restore pointer handling after a bar drag and keep multiline warnings readable. Update the Project options layout when switching tabs.
+- Expand source linting and CSS regression tests to cover findings from the Obsidian checker.
+
 ## 0.4.0 - Desktop prerelease
 
 - Require Obsidian 1.5.3 or later on desktop. This prerelease excludes mobile.

@@ -485,7 +485,7 @@ export class ObsidianGraphTabController {
     return entry.transitions.submit(async current => {
       try {
         await this.transition(leaf, entry, target, graphProblem, native, current);
-      } catch (error) {
+      } catch {
         if (!current() || this.tabs.get(leaf) !== entry || this.disposed) return;
         entry.mode = session.mode;
         entry.override = session.activeMarkdownPath ?? undefined;

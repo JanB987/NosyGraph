@@ -12,6 +12,10 @@ export default [{
   plugins: { "@typescript-eslint": tseslint.plugin, obsidianmd },
   linterOptions: { reportUnusedDisableDirectives: "off" },
   rules: {
+    "obsidianmd/no-static-styles-assignment": "error",
+    "obsidianmd/no-tfile-tfolder-cast": "error",
+    "@typescript-eslint/no-unsafe-argument": "error",
+    "@typescript-eslint/no-unused-vars": ["error", { args: "none", caughtErrors: "all", ignoreRestSiblings: true }],
     "obsidianmd/no-unsupported-api": "error",
     "obsidianmd/settings-tab/no-problematic-settings-headings": "error",
     "obsidianmd/prefer-create-el": "error",

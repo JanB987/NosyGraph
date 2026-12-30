@@ -12,7 +12,8 @@ import { LinkTypesModal, projectTabs } from "./LinkTypesModal";
 import { CreateLinkTypeModal } from "./CreateLinkTypeModal";
 import { expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import { TFile } from "obsidian";
+import { LinkTypeDefinitions } from "./LinkTypeDefinitions";
+import { TFile, TFolder } from "obsidian";
 import { BasesGraphView } from "./GraphView";
 import { lensRows } from "./gantt/LensRows";
 import { DEFAULT_GRAPH_PROPERTY_KEYS } from "./GraphPropertyKeys";
@@ -213,7 +214,7 @@ function element(tag = "", opts: any = {}) {
     setAttribute(k: string, value: string) { (this.attr ??= {})[k] = value; },
     getBoundingClientRect() { return { left: 0, right: 100, top: 0, height: 20 }; },
     tag, children, textContent: opts.text ?? "", attr: opts.attr, value: "",
-    style: { setProperty() {} }, focus: vi.fn(), addClass() {}, toggleClass() {},
+    style: { setProperty() {} }, focus: vi.fn(), addClass() {}, toggleClass: vi.fn(),
     empty() { children.length = 0; },
     createEl(name: string, options: any) {
       const child = element(name, options);
@@ -1637,4 +1638,80 @@ it("R9e.5 retains standalone Graph defaults and explicit empty overrides", async
   expect(view.resolveVisibleLinkTypesFromYamlWithDefaults({ show: [] })).toEqual([]);
   expect(view.resolveVisibleLinkTypesFromYamlWithDefaults({ show: ["[[Types/B]]"] })).toEqual(["types/b.md"]);
   await h.both([]);
+});
+
+it.each(["missing", "folder", "replacement", "moved", "extension"])("R9g refuses %s definitions before any write", async mode => {
+  const h = dropFixture();
+  const row = h.row(), op = h.plan("unassigned");
+  const path = "Phase.md", original = h.notes.get(path);
+  const lookup = h.app.vault.getAbstractFileByPath;
+  if (mode === "moved") original.path = "Moved.md";
+  if (mode === "extension") original.extension = "txt";
+  const current = mode === "missing" ? null : mode === "folder" ? Object.assign(new TFolder(), { path, extension: "md" })
+    : mode === "replacement" ? Object.assign(new TFile(), original) : original;
+  h.app.vault.getAbstractFileByPath = (p: string) => p === path ? current : lookup(p);
+  expect(() => h.read()).not.toThrow();
+  expect(() => planDrop(row, ["Group:Phase.md","Preparation.md"], ["Group:Phase.md","unassigned"], false)).toThrow();
+  await expect(applyDrop(op)).rejects.toThrow();
+  expect(h.app.fileManager.processFrontMatter).not.toHaveBeenCalled();
+});
+
+it("R9g resolves nested legacy wrappers and diagnoses invalid entries", async () => {
+  const h = fixture('\nshow: [{key: {value: [{path: "[[Types/Parts]]"}]}}, null, 3, {bad: 1}, {key: a, name: b}]');
+  const result = await h.graph();
+  expect(result.selected.map(d => d.definitionId)).toContain("Types/Parts.md");
+  expect(result.issues.filter(i => i === "Invalid LinkType selection entry")).toHaveLength(4);
+});
+
+it.each(["o3LinkType", " "])("R9g blocks conflicting or malformed mapped names %s", async linkArrowheadSize => {
+  const h = fixture();
+  h.app.vault.create = vi.fn();
+  const service = new LinkTypeDefinitions(h.app, "Types", h.settings.noteTypeIdentifiers, { ...keys, linkArrowheadSize }, () => true);
+  const payload = { label: "Example", property: "example", linkType: "Force Based", direction: "both",
+    linkDiscoveryDirection: "both", recursive: false, linkDiscovery: false, linkDuplicateNodes: false } as const;
+  const def = new O3LinkType(h.notes.get("Types/B.md"), { property: "parent" });
+  await expect(service.create(payload)).rejects.toThrow("identifier conflict");
+  await expect(service.update(def, payload)).rejects.toThrow("identifier conflict");
+  expect(h.app.vault.create).not.toHaveBeenCalled();
+  expect(h.process).not.toHaveBeenCalled();
+});
+
+it("R9g mirrors Graph selection through keyboard navigation, rerender and reopen", async () => {
+  const h = fixture(), ui = await launch(h);
+  const modal = ui.view.linkDialog;
+  ui.find("Graph").onclick();
+  expect(modal.modalEl.toggleClass).toHaveBeenLastCalledWith("ng-graph-active", true);
+  ui.find("Graph").onkeydown({ key: "End", preventDefault: vi.fn() });
+  expect(modal.graphPanel.hidden).toBe(true);
+  expect(modal.modalEl.toggleClass).toHaveBeenLastCalledWith("ng-graph-active", false);
+  ui.find("Gantt").onkeydown({ key: "ArrowLeft", preventDefault: vi.fn() });
+  modal.update();
+  expect(modal.graphPanel.hidden).toBe(false);
+  modal.close();
+  expect(modal.modalEl.toggleClass).toHaveBeenLastCalledWith("ng-graph-active", false);
+  const next = await launch(h);
+  expect(next.view.linkDialog.modalEl.toggleClass).toHaveBeenLastCalledWith("ng-graph-active", true);
+  next.find("LinkTypes").onclick();
+  next.view.linkDialog.close();
+});
+
+it.each(["Group", "Style Rule"])("R9g validates a new %s before creating a vault file", async kind => {
+  const h = fixture();
+  h.app.vault.create = vi.fn();
+  const ui = await launch(h);
+  ui.find("Create " + kind).onclick();
+  const dialog = ui.view.linkDialog;
+  const form = (kind === "Group" ? dialog.groups : dialog.styles).editor.contentEl;
+  form.find("Filename").value = "Candidate";
+  if (kind === "Group") form.find("Assignment properties (comma-separated)").value = "stage, Stage";
+  else {
+    form.find("Property").value = "stage";
+    form.find("Operator").value = "unknown";
+    form.find("Value").value = "review";
+  }
+  form.find("Create shared " + kind).onclick();
+  await vi.waitFor(() => expect(form.all().some((n: any) => n.textContent.includes("Invalid"))).toBe(true));
+  expect(h.app.vault.create).not.toHaveBeenCalled();
+  expect(h.process).not.toHaveBeenCalled();
+  dialog.close();
 });

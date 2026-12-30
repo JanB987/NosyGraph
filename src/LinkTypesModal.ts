@@ -100,6 +100,7 @@ export class LinkTypesModal extends Modal {
 
   onClose() {
     if (this.closed) return;
+    this.modalEl.toggleClass("ng-graph-active", false);
     this.closed = true;
     this.preview?.();
     this.editor?.close();
@@ -131,7 +132,10 @@ export class LinkTypesModal extends Modal {
     this.ganttPanel = root.createDiv({ cls: "ng-options-panel ng-gantt-panel" });
     this.ganttPanel.tabIndex = 0;
     if (this.openGraph) lastTab = 4;
-    projectTabs(list, [{ label: "LinkTypes", panel: el }, { label: "Groups", panel: groupPanel }, { label: "Style Rules", panel: styles }, { label: "Schedules", panel }, { label: "Graph", panel: this.graphPanel }, { label: "Gantt", panel: this.ganttPanel }], lastTab, i => { lastTab = i; });
+    projectTabs(list, [{ label: "LinkTypes", panel: el }, { label: "Groups", panel: groupPanel }, { label: "Style Rules", panel: styles }, { label: "Schedules", panel }, { label: "Graph", panel: this.graphPanel }, { label: "Gantt", panel: this.ganttPanel }], lastTab, i => {
+      lastTab = i;
+      this.modalEl.toggleClass("ng-graph-active", i === 4);
+    });
     this.schedules = new SchedulePanel(this.app, this.owner, this.settings,
       () => this.current() && !this.busy && !!this.draft && !this.editor,
       () => { this.error = ""; this.update(); }, panel);

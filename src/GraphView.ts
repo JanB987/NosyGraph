@@ -591,7 +591,7 @@ export class BasesGraphView extends EditableFileView {
           this.normalizeBadgeFarViewThreshold(value)
         );
       });
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to persist badge far-view threshold:");
     }
   }
@@ -3026,7 +3026,7 @@ export class BasesGraphView extends EditableFileView {
     let content: string;
     try {
       content = await this.app.vault.read(file);
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to read graph file:");
       new Notice("Failed to read graph file.");
       return;
@@ -3073,7 +3073,7 @@ export class BasesGraphView extends EditableFileView {
     try {
       await this.app.vault.modify(file, updatedContent);
       await this.reloadFromFile();
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to deactivate LinkType:");
       new Notice("Failed to deactivate LinkType.");
     }
@@ -3250,7 +3250,7 @@ export class BasesGraphView extends EditableFileView {
 
     try {
       content = await this.app.vault.read(file);
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to read graph file:");
       new Notice("Failed to read graph file.");
       return;
@@ -3325,7 +3325,7 @@ export class BasesGraphView extends EditableFileView {
     try {
       await this.app.vault.modify(file, updatedContent);
       await this.reloadFromFile();
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to activate LinkType:");
       new Notice("Failed to activate LinkType.");
     }
@@ -3361,7 +3361,7 @@ export class BasesGraphView extends EditableFileView {
     let content: string;
     try {
       content = await this.app.vault.read(abstractFile);
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to read LinkType file:");
       new Notice("Failed to read LinkType file.");
       return;
@@ -3444,7 +3444,7 @@ export class BasesGraphView extends EditableFileView {
 
     try {
       await this.app.vault.modify(abstractFile, updatedContent);
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to update LinkType file:");
       new Notice("Failed to update LinkType file.");
     }
@@ -3943,7 +3943,7 @@ export class BasesGraphView extends EditableFileView {
           this.suppressEmbeddedGraphReloadUntil.set(graphPath, Date.now() + 1500);
         }
         embeddedStateChanged = true;
-      } catch (error) {
+      } catch {
         console.error("[GraphView] Failed to persist embedded graph-state rename migration:");
       }
     }
@@ -3956,7 +3956,7 @@ export class BasesGraphView extends EditableFileView {
         this.suppressGraphFileReloadUntil = Date.now() + 2000;
         await this.graphDocumentStore.writeState(this.graphState, { reason: "node-position" });
         this.suppressGraphFileReloadUntil = Date.now() + 1500;
-      } catch (error) {
+      } catch {
         console.error("[GraphView] Failed to persist graph-state rename migration:");
       }
     }
@@ -4028,7 +4028,7 @@ export class BasesGraphView extends EditableFileView {
         });
       }));
       return changed;
-    } catch (error) {
+    } catch {
       console.error("[GraphView] Failed to update graph root node path after rename:");
       return false;
     }
@@ -4229,7 +4229,7 @@ export class BasesGraphView extends EditableFileView {
     for (const event of events) {
       try {
         await this.handleGraphEvent(event);
-      } catch (error) {
+      } catch {
         if (this.debugEnabled) {
           console.warn("Graph event failed, rebuilding graph");
         }
@@ -4343,7 +4343,7 @@ export class BasesGraphView extends EditableFileView {
                 try {
                   await this.applySharedExpansions(update);
                   if (current()) this.incompleteExpansionStore = undefined;
-                } catch (error) {
+                } catch {
                   // Retry once from Markdown, then leave identical content
                   // eligible for the next real delivery.
                   if (current() && retryRestore) await this.handleGraphEvent(event, false);
@@ -4644,7 +4644,7 @@ export class BasesGraphView extends EditableFileView {
         if (this.file) {
           this.suppressGraphFileReloadUntil = Date.now() + 1500;
         }
-      } catch (e) {
+      } catch {
         console.error("Failed to write graph simulation settings:");
       }
       return;
@@ -4821,7 +4821,7 @@ export class BasesGraphView extends EditableFileView {
           new Notice("Graph note state block created.");
         }
       }
-    } catch (e) {
+    } catch {
       if (current && this.graphDocumentStore === store && this.file === file)
         await this.applySharedExpansions(await store.readState({ cached: false }));
       console.error("Failed to write graph state:");
@@ -5005,7 +5005,7 @@ export class BasesGraphView extends EditableFileView {
         });
       }
       this.engine.updateNode(normalizedPath, nextMetadata);
-    } catch (error) {
+    } catch {
       if (this.debugEnabled) {
         console.warn("[GraphView] Failed to refresh visible node metadata");
       }
@@ -5114,7 +5114,7 @@ export class BasesGraphView extends EditableFileView {
         edgesCount: edges.length
       });
       this.scheduleNoteTruthReconciliation();
-    } catch (error) {
+    } catch {
       if (this.debugEnabled) {
         console.warn("Incremental update failed, rebuilding graph");
       }

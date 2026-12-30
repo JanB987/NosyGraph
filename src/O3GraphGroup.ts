@@ -19,17 +19,28 @@ export class O3GraphGroup {
   icon: string;
 
   constructor(file: TFile, fm: unknown, propertyKeys: Partial<GroupPropertyKeys> = DEFAULT_GROUP_PROPERTY_KEYS) {
+    this.file = file;
+    const parsed = O3GraphGroup.parse(fm, propertyKeys);
+    this.property = parsed.property;
+    this.operator = parsed.operator;
+    this.value = parsed.value;
+    this.colorExplicit = parsed.colorExplicit;
+    this.color = parsed.color;
+    this.icon = parsed.icon;
+  }
+
+  static parse(fm: unknown, propertyKeys: Partial<GroupPropertyKeys>) {
     const keys = normalizeGroupPropertyKeys(propertyKeys);
     const read = (key: keyof GroupPropertyKeys): unknown =>
       readConfiguredProperty(fm, keys, DEFAULT_GROUP_PROPERTY_KEYS, key);
-    this.file = file;
-    this.property = String(read("property") ?? "").trim();
-    this.operator = (read("operator") ?? "equals") as GroupOperator;
-    this.value = read("value");
+    const property = String(read("property") ?? "").trim();
+    const operator = (read("operator") ?? "equals") as GroupOperator;
+    const value = read("value");
     const rawColor = read("color");
-    this.colorExplicit = rawColor !== undefined && rawColor !== null && String(rawColor).trim() !== "";
-    this.color = String(rawColor ?? "#888888").trim() || "#888888";
-    this.icon = String(read("icon") ?? "").trim();
+    const colorExplicit = rawColor !== undefined && rawColor !== null && String(rawColor).trim() !== "";
+    const color = String(rawColor ?? "#888888").trim() || "#888888";
+    const icon = String(read("icon") ?? "").trim();
+    return { property, operator, value, colorExplicit, color, icon };
   }
 
   matches(frontmatter: unknown): boolean {

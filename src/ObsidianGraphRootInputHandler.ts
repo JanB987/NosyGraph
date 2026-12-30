@@ -169,7 +169,7 @@ class GraphRootInputModal extends Modal {
       const file = item.kind === "file" ? item.file : await this.createMarkdownFile(item.title);
       this.onFileSelected(file);
       this.close();
-    } catch (error) {
+    } catch {
       this.completed = false;
       console.error("[GraphRootInput] Failed to add root node:");
       new Notice("Failed to add graph root node.");

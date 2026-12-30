@@ -189,7 +189,7 @@ export class ObsidianGraphNodeCutHost {
       if (persistFailures.length) message += ` Saving refreshed layout failed in ${persistFailures.join(", ")}.`;
       if (result.published && (covered.size || skipped.size)) message += " The clipboard retains the published recovery links.";
       new Notice(message);
-    } catch (error) {
+    } catch {
       console.error("[NosyGraph] Cut failed");
       new Notice("Cut failed. Check graph memberships before retrying.");
     } finally {

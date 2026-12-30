@@ -311,7 +311,7 @@ export class GanttView extends EditableFileView {
       this.syncOptions(owner);
       this.project = project;
       this.renderRows();
-    } catch (error) {
+    } catch {
       if (current()) console.error("Could not load project timeline");
     }
   }
@@ -571,7 +571,7 @@ export class GanttView extends EditableFileView {
       if (!request.expanded && reveal.issues.length) new Notice(reveal.issues.join("\n"));
       this.timeline?.revealRelated(request.expanded ? [] : reveal.matches, request.expanded ? undefined : reveal.focus,
         request.source, schedule, definition.definitionId);
-    } catch (error) {
+    } catch {
       new Notice("Could not save badge change.");
       console.error("Could not save badge change");
     }
@@ -588,7 +588,7 @@ export class GanttView extends EditableFileView {
     try {
       const result = await store.writeMembershipLens(chain, expanded, this.eligible(identifier));
       if (!result || result === "rejected") new Notice("Lens change was not saved. Check the owner and branch.");
-    } catch (error) {
+    } catch {
       new Notice("Could not save Lens change.");
       console.error("Could not save Lens");
     }

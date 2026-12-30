@@ -56,6 +56,14 @@ export function rowSpace(bar: number, grips: boolean, side: boolean, over: numbe
   return { height: above + below + 1, shift: (above - below) / 2 };
 }
 
+function syncGripState(line: HTMLElement) {
+  const present = !!line.querySelector?.(".ngt-grip");
+  if (present === (line.dataset.hasGrip !== undefined)) return present;
+  if (present) line.dataset.hasGrip = "true";
+  else delete line.dataset.hasGrip;
+  return present;
+}
+
 interface Badge {
   schedule?: string;
   definition: O3LinkType;
@@ -809,7 +817,7 @@ export class Timeline {
       const end = offRight ? limit : clamp(to - left + caption);
       const center = (start + end) / 2;
       const upper: typeof groups = [], lower: typeof groups = [];
-      const grips = !!line.querySelector(".ngt-grip");
+      const grips = syncGripState(line);
       const clearance = grips ? 23 : 8;
       let before = start - clearance, after = end + clearance;
       const outside = afterRange || from - left >= width || to + caption <= left;
@@ -848,13 +856,13 @@ export class Timeline {
         const total = lane.reduce((sum, group) => sum + group.size + gap, -gap);
         const crowded = total > limit - inset;
         const shared = crowded && lane.length === groups.length && lane.length > 1;
-        const height = crowded ? 36 : 25;
+        const height = crowded ? 42 : 25; // 25px controls plus a 17px system scrollbar.
         const top = above
           ? "calc(var(--center-y) - var(--half) - " + ((grips ? 24 : 4) + height) + "px)"
           : "calc(var(--center-y) + var(--half) + 4px)";
         if (shared) {
           const half = Math.max(9, bar / 2);
-          sharedOffset = above ? -half - (grips ? 24 : 4) - 18 : half + 4 + 18;
+          sharedOffset = above ? -half - (grips ? 24 : 4) - height / 2 : half + 4 + height / 2;
         }
         const available = limit - inset - gap * (lane.length - 1);
         let x = Math.max(inset, Math.min(limit - total, center - total / 2));
@@ -882,7 +890,7 @@ export class Timeline {
         rail.style.transform = "translateY(" + (space.shift + sharedOffset) + "px)";
       } else if (rail.style.transform) {
         rail.removeClass("ngt-scroll-strip");
-        rail.style.transform = "";
+        rail.style.removeProperty("transform");
         rail.scrollLeft = 0;
       }
       const minHeight = "max(var(--ngt-row), " + space.height + "px)";
@@ -1011,6 +1019,7 @@ export class Timeline {
         this.handles?.add(strip, { binding, file, path: file.path, project, side, origin, gridX,
           occurrence: "project:" + file.path }, gridX, scale);
       }
+      syncGripState(strip);
     }
     if (!this.rows.length) sheet.createDiv({ cls: "ngt-project-empty", text: "No top-level project members." });
     const anchors = this.anchors;
@@ -1270,17 +1279,18 @@ export class Timeline {
           return group;
         };
         const drawRail = () => {
+          syncGripState(line);
           const badges = entry.line.source.badges?.filter(b =>
             (b.schedule ?? entry.line.source.lanes?.[0]?.schedule ?? "") === (lane?.schedule ?? "") &&
             (!b.temporary || revealBadges(this.revealed, this.dropReveal, !!b.drop)));
           if ((badges?.length ?? 0) === controls.size && badges?.every(b => controls.has(b))) return;
           this.geometryChanged = true;
           this.placements.delete(id);
-          line.style.minHeight = "";
+          line.style.removeProperty("min-height");
           line.style.removeProperty("--center-y");
           delete line.dataset.centerShift;
           rail.removeClass("ngt-scroll-strip");
-          rail.style.transform = "";
+          rail.style.removeProperty("transform");
           rail.scrollLeft = 0;
           for (const [badge, el] of controls) {
             if (badges?.includes(badge)) continue;
@@ -1304,8 +1314,8 @@ export class Timeline {
       if (visible) {
         if (lane && !node && lane.snapEligible) this.references.push({ line, lane, path: row.path, occurrence });
         const zero = range.kind === "bar" && range.start === range.end;
-        const element = line.createDiv({ cls: node ? "ngt-undated-node" : range.kind === "marker" ? "ngt-marker" : "ngt-bar",
-          text: range.kind === "marker" ? (range.side === "start" ? "Start" : "Finish") : "" });
+        const element = line.createDiv({ cls: node ? "ngt-undated-node" : range.kind === "marker" ? "ngt-marker" : "ngt-bar" });
+        if (range.kind === "marker") element.createSpan({ cls: "ngt-marker-caption", text: range.side === "start" ? "Start" : "Finish" });
         element.title = label.title;
         if (lane?.summary) {
           element.dataset.summary = waiting ? "waiting" : "true";
@@ -1371,6 +1381,7 @@ export class Timeline {
             gridX: labelWidth + x(time), origin: Math.round(time), binding: lane.binding }, left, scale, id);
         }
       }
+      syncGripState(line);
     }
     if (edges.length) {
       const placed = placedEdges(edges, this.displayCopies, groupPaths);

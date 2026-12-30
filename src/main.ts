@@ -626,7 +626,7 @@ export default class BasesGraphPlugin extends Plugin {
     for (const host of [...views, ...this.renderedGraphEmbeds]) {
       try {
         host.refreshAfterBadgeClipboardBatch(write, result);
-      } catch (error) {
+      } catch {
         console.error("[NosyGraph] Failed to refresh a graph after adding badge links:");
       }
     }
@@ -1268,7 +1268,7 @@ export default class BasesGraphPlugin extends Plugin {
         active: true
       }, false);
       return true;
-    } catch (error) {
+    } catch {
       console.error("[BasesGraphPlugin] Failed to open graph view:");
       new Notice("Failed to open NosyGraph view. See console for details.");
       return false;
@@ -1403,7 +1403,7 @@ export default class BasesGraphPlugin extends Plugin {
       const leaf = this.resolveCurrentLeafForFile(file);
       if (await this.openFileInGraphView(file, leaf)) new Notice(`Created graph note: ${file.basename}`);
       else new Notice(`Graph note created but could not be opened: ${file.path}`);
-    } catch (error) {
+    } catch {
       console.error("[BasesGraphPlugin] Failed to create graph note:");
       new Notice("Failed to create graph note.");
     }
@@ -1476,7 +1476,7 @@ export default class BasesGraphPlugin extends Plugin {
       }
       if (await this.openFileInGraphView(file, leaf)) new Notice(`Created graph note: ${file.basename}`);
       else new Notice(`Graph note created but could not be opened: ${file.path}`);
-    } catch (error) {
+    } catch {
       console.error("[BasesGraphPlugin] Failed to create graph note from template:");
       new Notice(file ? `Graph note created at ${file.path}, but could not be processed or opened. See console.` : "Templater failed to create the graph note. See console.");
     }
@@ -1529,7 +1529,7 @@ export default class BasesGraphPlugin extends Plugin {
       const content = await this.app.vault.cachedRead(file);
       if (/```o3graph[\s\S]*?```/im.test(content)) return true;
       return this.isGraphCapableFrontmatter(this.parseFrontmatterFromContent(content), file);
-    } catch (error) {
+    } catch {
       console.warn("[BasesGraphPlugin] Failed to inspect graph note:");
       return false;
     }

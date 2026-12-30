@@ -1,4 +1,4 @@
-import type { App, TFile } from "obsidian";
+import { type App, TFile } from "obsidian";
 import { ObsidianGraphLinkResolver } from "../graph-application/ObsidianGraphLinkResolver";
 import { linkedDefinition, groupEntries, groupInputs, groupReference } from "../GroupSelection";
 import { extractLinkPath } from "../linkResolver";
@@ -46,6 +46,7 @@ export function groupMembership(app: App, owner: TFile, settings: LensSettings, 
 
   const explicit = groupInputs(data, settings);
   const linked = new Map<string, Linked>();
+  const definitions = new Map<string, TFile>();
   const issues: string[] = [];
   if (explicit.length > 1) issues.push("Ambiguous activeGroups mappings");
   if (explicit.length === 1) for (const item of groupEntries(explicit[0][1])) {
@@ -54,12 +55,13 @@ export function groupMembership(app: App, owner: TFile, settings: LensSettings, 
     try {
       const spec = linkedDefinition(app, file, fm(file), settings);
       if (!spec) continue;
+      definitions.set(file.path, file);
       linked.set(file.path, spec);
       levels.set(file.path, { id: file.path, name: file.basename, linked: spec });
     } catch (error) { issues.push(String(error)); }
   }
   const resolver = indexes.get(app) ?? shared ?? new ObsidianGraphLinkResolver(app, {
-    isFile: (value): value is TFile => !!value && typeof value === "object" && "path" in value,
+    isFile: (value): value is TFile => value instanceof TFile && value.extension === "md",
     getLabels: () => new Map(), getExpansionPropertyAliases: () => new Map(), getDiscoveryDirections: () => new Map()
   });
   const incoming = [...linked.values()].filter(s => s.direction !== "outgoing").flatMap(s => s.fields);
@@ -67,11 +69,15 @@ export function groupMembership(app: App, owner: TFile, settings: LensSettings, 
     resolver.registerGroupFields(incoming);
     if (typeof app.metadataCache.on === "function") indexes.set(app, resolver);
   }
-  const definitions = [...linked.keys()].map(path => app.vault.getAbstractFileByPath(path) as TFile);
-  const signature = () => JSON.stringify([groupInputs(fm(owner), settings), settings.graphPropertyKeys,
+  const signature = (initial = false) => JSON.stringify([groupInputs(fm(owner), settings), settings.graphPropertyKeys,
     settings.groupTypeAssignmentKey, settings.linkTypePropertyKeys, settings.noteTypeIdentifiers,
-    definitions.map(file => [file.path, linkedDefinition(app, file, fm(file), settings)])]);
-  const context = { app, owner, settings, linked, snapshot: () => "", baseline: "", signature, original: linked.size ? signature() : "" };
+    [...definitions].map(([path, file]) => {
+      if (initial) return [path, linked.get(path)];
+      if (file.path !== path || file.extension !== "md" || app.vault.getAbstractFileByPath(path) !== file)
+        throw new Error("Group definition changed. Refresh " + path);
+      return [path, linkedDefinition(app, file, fm(file), settings)];
+    })]);
+  const context = { app, owner, settings, linked, snapshot: () => "", baseline: "", signature, original: linked.size ? signature(true) : "" };
   const cache = new Map<TFile, { membership: typeof context; groups: Map<string, GroupHeading[]>; groupWarning?: string }>();
   function forRow(file: TFile) {
     const previous = cache.get(file);

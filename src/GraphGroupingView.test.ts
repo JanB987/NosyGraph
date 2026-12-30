@@ -20,7 +20,8 @@ it("R4c retires local editing and refreshes priority and relative icon sources i
   ]);
   const fm = { activeStyleRules: files.map(f => f.path) };
   const view = Object.assign(Object.create(BasesGraphView.prototype), {
-    app: { metadataCache: { getFileCache: (f: any) => ({ frontmatter: data.get(f) ?? fm }),
+    app: { vault: { getAbstractFileByPath: (p: string) => files.find(f => f.path === p) },
+      metadataCache: { getFileCache: (f: any) => ({ frontmatter: data.get(f) ?? fm }),
       getFirstLinkpathDest: (p: string) => files.find(f => f.path === p) } },
     nodeMetadataCache: new Map([["Task", { priority: "high", status: "review" }]]),
     file: { path: "Project.md" }, graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
