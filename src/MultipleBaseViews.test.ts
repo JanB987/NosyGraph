@@ -1,8 +1,10 @@
+import type { ConnectedBaseFilterResult } from "./ObsidianBaseViewFilterResolver";
+import { resolveProjectMembership } from "./ProjectMembership";
 import { describe, expect, it, vi } from "vitest";
 import { TFile, type App } from "obsidian";
 
 vi.mock("obsidian", () => ({
-  TFile: class {}, TFolder: class {}, FileView: class {}, Modal: class {}, Component: class {}, Menu: class {}, Notice: class {},
+  TFile: class {}, TFolder: class {}, EditableFileView: class {}, FileView: class {}, Modal: class {}, Component: class {}, Menu: class {}, Notice: class {},
   parseYaml: (content: string) => JSON.parse(content)
 }));
 
@@ -116,14 +118,16 @@ describe("multiple connected Base views", () => {
 
   it("watches both Bases and refreshes the union when the second changes or is disconnected", async () => {
     const { app, resolver, graph, root, documents, second, paths } = fixture();
+    Object.assign(graph.frontmatter,{rootNodeProperties:["members"],members:["[[Root.md]]"]});
     const watcher = new O3GraphDependencyWatcher();
     const view = Object.assign(Object.create(BasesGraphView.prototype), {
       app, file: graph, isFileMode: true, graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
+      defaultRootNodeProperties: [] as string[],
       baseViewFilterResolver: resolver, connectedBaseFilterResult: null,
       fileModeRootFiles: [root], fileModeFilterFiles: [], currentGraphFiles: [],
       globalLinkTypeRegistry: { getAll: () => [], getByPath: () => undefined }, activeGroups: [], activeLinkTypes: [], activeOverlayLinkTypes: [],
       noteTypeIdentifiers: { linkType: { property: "o3LinkType", value: "true" } },
-      visibleLinkTypes: [], linkTypeFolder: "", dependencyWatcher: watcher,
+      fileModeActiveGroupFiles: [], groupingRules: [], visibleLinkTypes: [], linkTypeFolder: "", dependencyWatcher: watcher,
       lastConnectedBaseFilterMessage: null, rebuildGraph: vi.fn()
     });
     expect(await view.refreshConnectedBaseFilterFiles()).toBe(true);
@@ -148,4 +152,176 @@ describe("multiple connected Base views", () => {
     await view.handleVaultRename(second, "PreviousTasks.base");
     expect(view.scheduleGraphHydration).toHaveBeenCalledExactlyOnceWith("connected-base-rename", 150);
   });
+});
+
+it("resolves graph files with root node properties", async () => {
+  const { app, resolver, graph, documents, paths } = fixture();
+  const before = structuredClone(documents);
+  const view: any = Object.assign(Object.create(BasesGraphView.prototype), { app, file: graph, graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS, defaultRootNodeProperties: ["parts"] });
+  const fm = { ...graph.frontmatter, rootNodeProperties: [], parts: ["[[A.md]]"] };
+  const result = await resolver.resolveAll(graph.frontmatter.connected_base_filter, graph);
+  expect(paths(result)).toEqual(["A.md", "B.md", "C.md"]);
+  expect(view.resolveRootNodeFilesFromGraphFrontmatter(fm).files).toEqual([]);
+  const roots = view.resolveRootNodeFilesFromGraphFrontmatter(fm).files;
+  const merged = view.mergeGraphFiles(roots, result.files);
+  expect(paths({ files: merged })).toEqual(["A.md", "B.md", "C.md"]);
+  expect(documents).toEqual(before);
+  const fmDirect = { ...fm, rootNodeProperties: ["parts"] };
+  const directRoots = view.resolveRootNodeFilesFromGraphFrontmatter(fmDirect);
+  expect(directRoots.files).toHaveLength(1);
+  const mergedDirect = view.mergeGraphFiles(directRoots.files, result.files);
+  expect(paths({ files: mergedDirect })).toEqual(["A.md", "B.md", "C.md"]);
+  expect(documents).toEqual(before);
+});
+
+function membershipFixture() {
+  const data = fixture();
+  const { app, resolver, graph, root } = data;
+  const watcher = new O3GraphDependencyWatcher();
+  const view = Object.assign(Object.create(BasesGraphView.prototype), {
+    app,
+    file: graph,
+    isFileMode: true,
+    graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
+    defaultRootNodeProperties: [] as string[],
+    baseViewFilterResolver: resolver,
+    connectedBaseFilterResult: null,
+    fileModeRootFiles: [root],
+    fileModeFilterFiles: [],
+    currentGraphFiles: [],
+    globalLinkTypeRegistry: { getAll: () => [], getByPath: () => undefined },
+    activeGroups: [],
+    activeLinkTypes: [],
+    activeOverlayLinkTypes: [],
+    noteTypeIdentifiers: { linkType: { property: "o3LinkType", value: "true" } },
+    fileModeActiveGroupFiles: [], groupingRules: [], visibleLinkTypes: [],
+    linkTypeFolder: "",
+    dependencyWatcher: watcher,
+    lastConnectedBaseFilterMessage: null,
+    rebuildGraph: vi.fn()
+  });
+  const fm = graph.frontmatter as Record<string, unknown>;
+  const stop = new Error("membership ready");
+  Object.assign(view, {
+    initialized: true,
+    loadLinkTypeRegistry: vi.fn(),
+    engine: { refreshOpenLensDefinitions: vi.fn(), setBadgeFarViewThreshold: vi.fn() },
+    loadGraphFile: async () => fm,
+    loadReferencedLinkTypesFromGraphFrontmatter: vi.fn(),
+    scheduleGraphOpenRetry: () => false,
+    readActiveGroupsValueWithDefaults: () => { throw stop; }
+  });
+  const query = vi.spyOn(resolver, "resolveAll");
+  const compare = async (load = false) => {
+    const headless = await resolveProjectMembership(app, graph, fm, DEFAULT_GRAPH_PROPERTY_KEYS, [], resolver);
+    query.mockClear();
+    if (load) await expect(view.reloadFromFile()).rejects.toBe(stop);
+    else await view.refreshConnectedBaseFilterFiles();
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(view.currentGraphFiles).toEqual(headless.files);
+    expect(view.fileModeRootFiles).toEqual(headless.roots.files);
+    expect(view.fileModeFilterFiles).toEqual(headless.bases.files);
+    expect(view.getProjectMembership().sources).toEqual(headless.sources);
+    expect(view.getProjectMembership().bases.results).toEqual(headless.bases.results);
+    return headless;
+  };
+  return { ...data, view, fm, compare, watcher, query };
+}
+
+it("tracks project membership sources across property and base filters", async () => {
+  const { graph, fm, compare, paths } = membershipFixture();
+  const connections = fm.connected_base_filter;
+  fm.rootNodeProperties = ["members"];
+  fm.members = ["[[Root.md]]", "[[B.md]]"];
+  fm.connected_base_filter = [];
+  expect(paths(await compare(true))).toEqual(["Root.md", "B.md"]);
+  fm.connected_base_filter = connections;
+  expect(paths(await compare(true))).toEqual(["Root.md", "B.md", "A.md", "C.md"]);
+  const restored = await compare();
+  expect(restored.sources.get("B.md")?.length).toBe(3);
+  fm.rootNodeProperties = [];
+  const basesOnly = await compare();
+  expect(basesOnly.sources.get("B.md")?.length).toBe(2);
+  fm.connected_base_filter = [];
+  expect(paths(await compare())).toEqual([]);
+  expect(paths(await compare(true))).toEqual([]);
+});
+
+it("tracks membership edits", async () => {
+  const { fm, compare, paths, root } = membershipFixture();
+  fm.connected_base_filter = [];
+  fm.rootNodeProperties = ["members", "related"];
+  fm.members = ["[[Root.md]]", "[[Missing.md]]"];
+  fm.related = "[[Root.md]]";
+  expect(paths(await compare(true))).toEqual(["Root.md"]);
+  fm.members = [];
+  expect(paths(await compare())).toEqual(["Root.md"]);
+  expect((await compare()).sources.get("Root.md")).toEqual([{ kind: "property", property: "related" }]);
+  Object.assign(root, { path: "Moved.md" });
+  fm.related = "[[Moved.md]]";
+  expect(paths(await compare())).toEqual(["Moved.md"]);
+  fm.related = [];
+  expect(paths(await compare())).toEqual([]);
+});
+
+it("retains partial Base diagnostics and dependencies", async () => {
+  const { fm, compare, paths, watcher } = membershipFixture();
+  fm.connected_base_filter = ["[[Graphs.base#Graphs]]", "[[Graphs.base#Unsupported]]", "[[Lost.base#Missing]]"];
+  const result = await compare();
+  expect(paths(result)).toEqual(["A.md", "B.md"]);
+  expect(result.bases.results.map(r => r.status)).toEqual(["resolved", "filter-unsupported", "base-unresolved"]);
+  expect(watcher.isWatched("Graphs.base")).toBe(true);
+});
+
+it("discards stale refresh", async () => {
+  const { view, query } = membershipFixture();
+  query.mockImplementationOnce(async () => {
+    await Promise.resolve();
+    return { files: [], baseFiles: [], results: [], filterId: null, source: "none" as const };
+  });
+  const pending = view.refreshConnectedBaseFilterFiles();
+  view.file = null;
+  expect(await pending).toBe(false);
+  expect(view.connectedBaseFilterResult).toBeNull();
+});
+
+it.each([true, false])("handles full Graph load overlapping Base refresh (refreshFirst=%s)", async (refreshFirst) => {
+  const { view, query, notes } = membershipFixture();
+  const result = (file: TFile): ConnectedBaseFilterResult => ({ files: [file], baseFiles: [], results: [], filterId: null, source: "none" });
+  let finishLoad!: (value: ConnectedBaseFilterResult) => void;
+  let finishRefresh!: (value: ConnectedBaseFilterResult) => void;
+  query
+    .mockImplementationOnce(() => new Promise<ConnectedBaseFilterResult>((resolve) => { finishLoad = resolve; }))
+    .mockImplementationOnce(() => new Promise<ConnectedBaseFilterResult>((resolve) => { finishRefresh = resolve; }));
+  const loaded = expect(view.reloadFromFile()).rejects.toThrow("membership ready");
+  await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+  const refreshed = view.refreshConnectedBaseFilterFiles();
+  if (refreshFirst) {
+    finishRefresh(result(notes[1]));
+    await refreshed;
+    finishLoad(result(notes[0]));
+    await loaded;
+  } else {
+    finishLoad(result(notes[0]));
+    await loaded;
+    finishRefresh(result(notes[1]));
+    await refreshed;
+  }
+  expect(view.currentGraphFiles).toEqual([notes[1]]);
+  expect(view.getProjectMembership().files).toEqual([notes[1]]);
+});
+
+it("keeps latest Base refresh result when first resolves late", async () => {
+  const { view, query, notes } = membershipFixture();
+  const result = (file: TFile): ConnectedBaseFilterResult => ({ files: [file], baseFiles: [], results: [], filterId: null, source: "none" });
+  let finishFirst!: (value: ConnectedBaseFilterResult) => void;
+  query
+    .mockImplementationOnce(() => new Promise<ConnectedBaseFilterResult>((resolve) => { finishFirst = resolve; }))
+    .mockImplementationOnce(() => Promise.resolve(result(notes[1])));
+  const first = view.refreshConnectedBaseFilterFiles();
+  const second = view.refreshConnectedBaseFilterFiles();
+  await second;
+  finishFirst(result(notes[0]));
+  expect(await first).toBe(false);
+  expect(view.currentGraphFiles).toEqual([notes[1]]);
 });

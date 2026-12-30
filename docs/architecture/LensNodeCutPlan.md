@@ -160,8 +160,8 @@ The user explicitly requests that the implementation chat leave only vault reloa
 
 Verified planning-time locations:
 
-- Development bundle: `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\main.js`
-- Installed bundle: `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\nosygraph\main.js`
+- Development bundle: `main.js`
+- Installed bundle: `.obsidian/plugins/nosygraph/main.js`
 - Both manifests use plugin ID `nosygraph`; the enabled community-plugin IDs include `nosygraph`. The two bundles matched when inspected, but recheck at deployment time.
 
 After code and automated verification:
@@ -192,12 +192,12 @@ Recommended **GPT-6.2 Sol, High reasoning, Standard speed**. Incoming ownership,
 
 ## Ready-to-paste implementation prompt
 
-> Implement the full plan at `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\LensNodeCutPlan.md`. Read applicable repository instructions and inspect current source first. This is an implementation and deployment task.
+> Implement the full plan at `docs/architecture/LensNodeCutPlan.md`. Read applicable repository instructions and inspect current source first. This is an implementation and deployment task.
 >
 > Extend selection/Cut to classic lenses, Lens LinkType viewports, nested lenses and property-backed discovered/badge expansions. The latest scope includes expanded nodes; body-link-only/filter-only nodes remain skipped with explanations. Preserve global Ctrl+A across the graph and open lenses. Resolve actual introducing note properties, including incoming/both orientation, using concrete provenance rather than pseudo paths, saved-layout ownership, or a first-owner guess. Use the existing shared clipboard/Cut flow, publish selected note links before removal, preserve unrelated data, report partial failures, and reconcile runtime/saved state across main views and embeds so removed nodes do not return.
 >
 > Preserve all implemented clipboard, membership-toggle, icon, target-only Lens and edge-isolation behavior. Run isolated automated regression suites, build, syntax, type and lint checks; compare existing diagnostics with baseline. I will do manual Obsidian testing, so do not control/reload Obsidian or use live notes/clipboard for test interactions.
 >
-> Complete deployment, not just a build: verify plugin IDs/paths, back up the installed main.js, copy the verified final build to `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\nosygraph\main.js`, and verify matching SHA-256 plus bundle syntax. This exact deployment is authorized so I only need to reload the vault for testing. Use narrow sandbox escalation for that file if needed; preserve installed data.json, styles, manifest and all notes. Do not reload the vault yourself.
+> Complete deployment, not just a build: verify plugin IDs/paths, back up the installed main.js, copy the verified final build to `.obsidian/plugins/nosygraph/main.js`, and verify matching SHA-256 plus bundle syntax. This exact deployment is authorized so I only need to reload the vault for testing. Use narrow sandbox escalation for that file if needed; preserve installed data.json, styles, manifest and all notes. Do not reload the vault yourself.
 >
 > Finish with implemented scope, automated/static results, actual deployment and backup paths/hash, limitations, and my short manual checklist with expected outcomes. Mark manual verification pending my vault reload/testing. Keep scope focused and avoid redundant broad reads/test runs.

@@ -1,3 +1,8 @@
+import { blockedShortcut, defaultFreeze, shortcutPopup, startsFreeze, startsReveal } from "./gantt/EditAction";
+import { resolveAppearance } from "./ConnectionAppearance";
+import { planChain, type Hop } from "./BadgeChain";
+import { beginBadgeGesture, badgeCommands, resolveBadgeDefinition, type BadgeContext, type BadgeOccurrence } from "./BadgeCommands";
+import { getBadgeLinkWriteDescriptor, matchesBadgeLinkWriteDescriptor } from "./BadgeLinkWrite";
 import type { GraphCutChange } from "./ObsidianGraphNodeCutHost";
 import type { GraphCutDefinition, GraphCutOrigin, GraphNodeCutSelection } from "./graph-application/GraphNodeCutService";
 import { reconcileLensMembershipSnapshots, reconcileRootSnapshots } from "./GraphRootSnapshotReconciliation";
@@ -9,7 +14,11 @@ import { createGraphBadgeId } from "./graph-domain/GraphBadge";
 import { createGraphBadgeExpansionEdgeId } from "./graph-domain/GraphEdge";
 import type { GraphEdge as ModelGraphEdge } from "./GraphModel";
 import type { O3GraphEmbeddedGraphState, O3GraphEmbeddedLensState, O3GraphNodeOrigin, O3GraphRuntimeNodeSnapshot, O3GraphRuntimeState } from "./O3GraphState";
-import { O3LinkType } from "./O3LinkType";
+import { positionFields } from "./graph-domain/GraphPhysicsSettings";
+import { explicitPosition, O3LinkType } from "./O3LinkType";
+import { renderGraphLensGantt } from "./gantt/GraphLensGantt";
+import { lensScope } from "./LensScope";
+import { resolveLensTargets, lensRuntimeGraphPath } from "./GraphLenses";
 import { normalizeLensReadProperties } from "./link-types/LensLinkTypeDefinition";
 import type { LinkTypePropertyKeys } from "./NoteTypePropertyKeys";
 import type {
@@ -141,12 +150,8 @@ type EdgeCandidate = RelationshipEdgeCandidate<O3LinkType>;
 
 type GraphLinkTarget = ObsidianGraphLinkTarget;
 
-interface LensResolvedTarget {
-  target: GraphLinkTarget;
-  properties: string[];
-}
-
 interface BadgeDropTarget {
+  lensBody?: EmbeddedGraphContainerState;
   nodeId: string;
   linkType: string;
 }
@@ -196,6 +201,8 @@ export interface EmbeddedGraphDefinition {
   ancestry: string[];
   lens?: O3GraphEmbeddedLensState;
   embeddedGraphs?: LiveEmbeddedGraphState[];
+  lensView?: "graph" | "gantt";
+  scopedLens?: boolean;
   linkTypes: O3LinkType[];
   visibleLinkTypes?: string[];
   visibleLinkTypeDefinitions?: O3LinkType[];
@@ -235,6 +242,8 @@ export function restoreEmbeddedGraphDefinition(
 interface EmbeddedGraphContainerState {
   key: string;
   origin: string;
+  lensView?: "graph" | "gantt";
+  scopedLens?: boolean;
   originSourcePath: string;
   graphPath: string;
   persistenceOwnerPath: string;
@@ -376,8 +385,9 @@ export interface GraphEngineMenuOptions {
     linkType: string,
     expanded: boolean,
     expansionId: string,
-    parentExpansionId: string | null
-  ) => void;
+    parentExpansionId: string | null,
+    chain?: string[], current?: () => boolean
+  ) => void | Promise<void>;
   onGraphLinkBadgeDrop?: (
     request: GraphLinkBadgeDropMutationRequest
   ) => Promise<GraphLinkBadgeDropMutationResult | void> | GraphLinkBadgeDropMutationResult | void;
@@ -388,9 +398,6 @@ export interface GraphEngineMenuOptions {
   linkTypePropertyKeys?: LinkTypePropertyKeys;
   onNodeOpen?: (request: GraphNodeOpenRequest) => Promise<void> | void;
   onZoomIntoNode?: (request: GraphNodeZoomRequest) => Promise<void> | void;
-  initialGroupingRules?: GroupingRule[];
-  initialGroupingProperties?: string[];
-  onGroupingRulesChange?: (rules: GroupingRule[]) => void;
   groupingEvaluator?: (nodePath: string) => string | null;
   groupingStyleEvaluator?: (nodePath: string) => { color?: string; icon?: string; iconSourcePath?: string } | null;
   renderLinkTypeMenuExtras?: (container: HTMLElement) => void;
@@ -408,6 +415,9 @@ export interface GraphEngineMenuOptions {
   ) => string | null;
   initialShowAllLinkTypeBadgesKey?: string;
   initialFreezeGraphKey?: string;
+  lensSettings?: () => import("./gantt/LensRows").LensSettings;
+  projectBadges?: () => O3LinkType[] | undefined;
+  lensDefinitions?: () => O3LinkType[];
   getMembershipOwnerPath?: () => string;
   onCutSelectedNodes?: (selection: GraphNodeCutSelection[]) => Promise<void> | void;
   canCutSelectedNodes?: (selection: GraphNodeCutSelection[]) => boolean;
@@ -429,7 +439,8 @@ export interface GraphEngineMenuOptions {
     lens?: O3GraphEmbeddedLensState,
     parentChain?: O3GraphEmbeddedGraphState[],
     linkTypeId?: string,
-    instanceId?: string
+    instanceId?: string,
+    geometryOnly?: boolean
   ) => void;
   onEmbeddedNodePositionChanged?: (payload: {
     ownerGraphPath: string;
@@ -442,7 +453,7 @@ export interface GraphEngineMenuOptions {
   onEmbeddedGraphRuntimeChanged?: (
     ownerGraphPath: string,
     instanceId?: string,
-    reason?: "badge-expansion" | "node-position"
+    reason?: "badge-expansion" | "node-position", current?: () => boolean
   ) => Promise<void> | void;
   onGraphRuntimeChanged?: () => Promise<void> | void;
   onEmbeddedRootRemoveRequested?: (payload: {
@@ -492,20 +503,13 @@ export interface LinkTypePhysicsConfig {
   strength?: number;
 }
 
-export interface GroupingRule {
-  property: string;
-  operator: "equals" | "contains" | "exists";
-  value?: string;
-  color: string;
-  colorExplicit?: boolean;
-  icon?: string;
-  iconSourcePath?: string;
-}
-
 type DirectionPlacement = "right" | "left" | "up" | "down";
 type LinkPointerDirection = "outgoing" | "incoming" | "none";
 
 interface LinkTypeVisualConfig {
+  dash?: number[];
+  opacity?: number;
+  head?: number;
   color?: string;
   thickness?: number;
   pointerDirection: LinkPointerDirection;
@@ -528,6 +532,9 @@ export class GraphEngine {
   private readonly architecturePhysicsSample: GraphPhysicsShadowSampleService;
   private readonly architecturePhysicsParity: GraphPhysicsParityService;
 
+  private openProjectGraph?: () => void;
+  private projectSourceLinks?: (panel: HTMLElement) => void;
+  private sourceLinksHost?: HTMLElement;
   private menuButton!: HTMLButtonElement;
   private fitButton!: HTMLButtonElement;
   private menuCount!: HTMLSpanElement;
@@ -556,7 +563,6 @@ export class GraphEngine {
   private linkTypePhysics = new Map<string, LinkTypePhysicsConfig>();
   private parentLinkTypeCache = new Map<string, string[]>();
   private nodeParentBadgeTypes = new Map<string, string[]>();
-  private nodeBadgeButtons = new Map<string, HTMLButtonElement>();
   private nodePinButtons = new Map<string, HTMLButtonElement>();
   private nodeLensButtons = new Map<string, HTMLButtonElement>();
   private nodeConnectionCountCache = new Map<string, number>();
@@ -706,7 +712,7 @@ export class GraphEngine {
   }
   private readonly graphController: GraphController;
   private pinnedNodePaths = new Set<string>();
-  private altDragFrozenNodeIds = new Set<string>();
+  private marqueeFrozenNodeIds = new Set<string>();
 
   private animationFrame: number | null = null;
   private settledFrameCount = 0;
@@ -760,8 +766,6 @@ export class GraphEngine {
   private layoutOptions: GraphLayoutOption[] = [
     { id: FORCE_GRAPH_LAYOUT_ID, label: "Force layout", enabled: true }
   ];
-  private groupingRules: GroupingRule[] = [];
-  private groupingPropertyOptions: string[] = [];
   private nodeFillColors = new Map<string, string | null>();
   private graphIconImageCache = new Map<string, GraphIconImageCacheEntry>();
   private graphPropertyKeys: GraphPropertyKeys;
@@ -785,7 +789,7 @@ export class GraphEngine {
   private nearestActiveLinkedNodeOpacityPercent = 45;
   private nearestActiveLinkedNodeId: string | null = null;
   private showAllLinkTypeBadgesKey = "b";
-  private freezeGraphKey = "f";
+  private freezeGraphKey = defaultFreeze;
   private showAllLinkTypeBadgesHeld = false;
   private simulationFrozenByHotkey = false;
   private suppressDomOverlayRender = false;
@@ -836,7 +840,7 @@ export class GraphEngine {
   constructor(
     parent: HTMLElement,
     private app: App,
-    private menuOptions: GraphEngineMenuOptions = {}
+    private menuOptions: GraphEngineMenuOptions
   ) {
     this.container = parent;
     this.graphPropertyKeys = normalizeGraphPropertyKeys(menuOptions.graphPropertyKeys);
@@ -854,6 +858,7 @@ export class GraphEngine {
       nodeOwners: this.nodeOwners,
       expansionParent: this.expansionParent,
       rootFilePaths: this.rootFilePaths,
+      isFilterMember: id => this.filterFilePaths.has(id),
       getFile: (source) => {
         if (source instanceof TFile) return source;
         const file = this.app.vault.getAbstractFileByPath(String(source ?? "").trim());
@@ -884,7 +889,7 @@ export class GraphEngine {
         this.lastLinkTypeSourceFiles = files;
       },
       rebuildEdges: () => this.rebuildEdges(),
-      onToggle: (event) => this.menuOptions.onBadgeExpansionToggled?.(
+      onToggle: (event) => void this.menuOptions.onBadgeExpansionToggled?.(
         event.sourceNodeId,
         event.sourcePath,
         event.linkType,
@@ -1040,20 +1045,11 @@ export class GraphEngine {
           const comparison = shadowComparator.compare(observation);
           if (comparison.status === "not-comparable") {
             if (comparison.reason === "legacy-not-applied") return;
-            console.warn("[NosyGraph architecture shadow] Transition could not be compared.", {
-              plan: observation.plan,
-              reason: comparison.reason,
-              ...(observation.calculation.status === "failed"
-                ? { error: observation.calculation.error }
-                : {})
-            });
+            console.warn("[NosyGraph architecture shadow] Transition could not be compared.");
             return;
           }
           if (!comparison.matches) {
-            console.warn("[NosyGraph architecture shadow] Legacy state disagreed with the calculated transition.", {
-              plan: observation.plan,
-              differences: comparison.differences
-            });
+            console.warn("[NosyGraph architecture shadow] Legacy state disagreed with the calculated transition.");
           }
         }
       }
@@ -1067,10 +1063,11 @@ export class GraphEngine {
       },
       getLinkTypes: (node) => this.getPersistableBadgeLinkTypesForNode(node),
       normalizeLinkType: (value) => this.normalizeLinkType(value),
+      context: ({ node, linkType }) => this.badgeContext(node, linkType),
       handleNormalToggle: async (request) => { await toggleHandler.handle(request); },
       toggleLens: ({ node, linkType }) => this.toggleLensLinkType(node, linkType),
       toggle: ({ node, file, linkType }) => this.badgeExpansionCoordinator.expandFromNode(file, linkType, node.id),
-      openInput: ({ node, linkType }) => this.requestBadgeLinkInput(node.id, linkType),
+      openInput: ({ node, linkType }, current) => this.openBadgeLinkInput(node.id, linkType, current),
       expandChain: ({ node, file, linkType }) => this.expandLinkTypeChainFromNode(file, linkType, node.id)
     });
     this.graphController = new GraphController(this.graphStore, {
@@ -1101,8 +1098,6 @@ export class GraphEngine {
     }
     this.layoutOptions = this.normalizeLayoutOptions(menuOptions.layoutOptions);
     this.activeLayoutId = this.resolveInitialLayoutId(menuOptions.initialLayoutId);
-    this.groupingRules = this.normalizeGroupingRules(menuOptions.initialGroupingRules ?? []);
-    this.groupingPropertyOptions = this.normalizeGroupingPropertyOptions(menuOptions.initialGroupingProperties ?? []);
     this.disableDefaultLinkTypeList = menuOptions.disableDefaultLinkTypeList === true;
     if (typeof menuOptions.initialRootNodeRingColor === "string" && menuOptions.initialRootNodeRingColor.trim().length > 0) {
       this.rootNodeRingColor = menuOptions.initialRootNodeRingColor.trim();
@@ -1214,7 +1209,12 @@ export class GraphEngine {
   }
 
   destroy() {
+    this.cancelBadgeGesture?.();
     this.destroyed = true;
+    this.previewProjectSettings();
+    this.openProjectGraph = undefined;
+    this.projectSourceLinks = undefined;
+    this.sourceLinksHost = undefined;
     this.pendingBadgeClipboardRefreshes.clear();
     this.pendingBadgeMembershipLensRefreshes.clear();
     if (this.animationFrame) {
@@ -1258,6 +1258,8 @@ export class GraphEngine {
     this.canvas?.removeEventListener("mousedown", this.onMouseDownBound);
     this.canvas?.removeEventListener("dblclick", this.onDoubleClickBound);
     this.canvas?.removeEventListener("contextmenu", this.onContextMenuBound);
+    this.badgeOverlay?.removeEventListener("mouseover", this.onBadgeHover);
+    this.badgeOverlay?.removeEventListener("mouseout", this.onBadgeHover);
     this.badgeOverlay?.removeEventListener("wheel", this.onWheelBound);
     this.badgeOverlay?.removeEventListener("mousedown", this.onMouseDownBound);
     this.badgeOverlay?.removeEventListener("dblclick", this.onDoubleClickBound);
@@ -1266,8 +1268,11 @@ export class GraphEngine {
     this.badgeOverlay?.removeEventListener("dragover", this.onNativeDragOverBound);
     this.badgeOverlay?.removeEventListener("drop", this.onNativeDropBound);
     this.badgeOverlay?.removeEventListener("dragend", this.onNativeDragEndBound);
-    window.removeEventListener("mousemove", this.onMouseMoveBound);
-    window.removeEventListener("mouseup", this.onMouseUpBound);
+    this.container?.ownerDocument.defaultView?.removeEventListener("blur", this.onContainerBlurBound);
+    this.container?.removeEventListener("pointercancel", this.onContainerBlurBound);
+    this.container?.ownerDocument.defaultView?.removeEventListener("mousemove", this.onMouseMoveBound);
+    this.container?.ownerDocument.defaultView?.removeEventListener("mouseup", this.onMouseUpBound);
+    this.simulationFrozenByHotkey = false;
     this.container?.removeEventListener("keydown", this.onContainerKeyDownBound);
     this.container?.removeEventListener("keyup", this.onContainerKeyUpBound);
     this.container?.removeEventListener("blur", this.onContainerBlurBound);
@@ -1278,10 +1283,15 @@ export class GraphEngine {
     this.fitButton?.remove();
     this.settingsPanel?.remove();
     this.settingsButton?.remove();
+    this.retainedBadges?.clear();
+    this.badgeStrips?.clear();
+    this.hoveredBadge = undefined;
     this.badgeOverlay?.remove();
     this.parentOverlay?.remove();
     this.hoverPreviewTargetEl?.remove();
     this.hoverPreviewTargetEl = null;
+    for (const view of this.ganttLenses.values()) view.destroy();
+    this.ganttLenses.clear();
     this.canvas?.remove();
     this.transparentDragImage?.remove();
     this.transparentDragImage = null;
@@ -1339,7 +1349,7 @@ export class GraphEngine {
   private onNativeDragEndBound = (e: DragEvent) => this.onNativeDragEnd(e);
   private onContainerKeyDownBound = (e: KeyboardEvent) => this.onContainerKeyDown(e);
   private onContainerKeyUpBound = (e: KeyboardEvent) => this.onContainerKeyUp(e);
-  private onContainerBlurBound = () => this.onContainerBlur();
+  private onContainerBlurBound = () => this.releaseShortcuts();
   private onGraphTabFocusBound = (event: FocusEvent) => {
     if (event.target === this.container) this.onGraphTabInteraction?.();
   };
@@ -1375,8 +1385,10 @@ export class GraphEngine {
     this.canvas.addEventListener("mousedown", this.onMouseDownBound);
     this.canvas.addEventListener("dblclick", this.onDoubleClickBound);
     this.canvas.addEventListener("contextmenu", this.onContextMenuBound);
-    window.addEventListener("mousemove", this.onMouseMoveBound);
-    window.addEventListener("mouseup", this.onMouseUpBound);
+    this.container?.ownerDocument.defaultView?.addEventListener("blur", this.onContainerBlurBound);
+    this.container?.addEventListener("pointercancel", this.onContainerBlurBound);
+    this.container?.ownerDocument.defaultView?.addEventListener("mousemove", this.onMouseMoveBound);
+    this.container?.ownerDocument.defaultView?.addEventListener("mouseup", this.onMouseUpBound);
     this.container.addEventListener("keydown", this.onContainerKeyDownBound);
     this.container.addEventListener("keyup", this.onContainerKeyUpBound);
     this.container.addEventListener("blur", this.onContainerBlurBound);
@@ -1384,14 +1396,15 @@ export class GraphEngine {
   }
 
   private onContainerKeyDown(e: KeyboardEvent): void {
+    if (e.ctrlKey || e.metaKey || e.key === "AltGraph") this.simulationFrozenByHotkey = false;
+    if (shortcutPopup(this.container?.ownerDocument) || this.isEditableKeyboardTarget(e.target)
+        || this.isEditableKeyboardTarget(this.container?.ownerDocument?.activeElement ?? null)) return;
     if (e.altKey) {
       this.isAltPressed = true;
-      this.updateAltDragFreeze();
       if (this.dragPointerClient.x || this.dragPointerClient.y) {
         this.updateGraphLensCursor(this.dragPointerClient.x, this.dragPointerClient.y);
       }
     }
-    if (this.isEditableKeyboardTarget(e.target)) return;
     this.pendingGraphTabSelection = undefined;
     this.onGraphTabInteraction?.();
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && this.normalizeKeyboardKey(e.key) === "x") {
@@ -1412,14 +1425,14 @@ export class GraphEngine {
       this.selectAllNodes();
       return;
     }
-    if (this.normalizeKeyboardKey(e.key) === this.showAllLinkTypeBadgesKey) {
+    if (startsReveal(e, this.showAllLinkTypeBadgesKey)) {
       if (this.showAllLinkTypeBadgesHeld) return;
       this.showAllLinkTypeBadgesHeld = true;
       this.badgesDirty = true;
       this.requestRender();
       return;
     }
-    if (this.normalizeKeyboardKey(e.key) === this.freezeGraphKey) {
+    if (startsFreeze(e, this.freezeGraphKey)) {
       if (this.simulationFrozenByHotkey) return;
       this.simulationFrozenByHotkey = true;
       this.requestRender();
@@ -1427,8 +1440,7 @@ export class GraphEngine {
   }
 
   private onContainerKeyUp(e: KeyboardEvent): void {
-    this.isAltPressed = false;
-    this.updateAltDragFreeze();
+    if (e.key === "Alt") this.isAltPressed = false;
     if (this.dragPointerClient.x || this.dragPointerClient.y) {
       this.updateGraphLensCursor(this.dragPointerClient.x, this.dragPointerClient.y);
     }
@@ -1444,11 +1456,12 @@ export class GraphEngine {
     }
   }
 
-  private onContainerBlur(): void {
+  releaseShortcuts(): void {
+    if (!this.marqueeSelection && !this.isAltPressed && !this.showAllLinkTypeBadgesHeld && !this.simulationFrozenByHotkey) return;
+    this.endMarqueeSelection();
     this.isAltPressed = false;
     this.showAllLinkTypeBadgesHeld = false;
     this.simulationFrozenByHotkey = false;
-    this.updateAltDragFreeze();
     this.badgesDirty = true;
     this.requestRender();
   }
@@ -1589,6 +1602,8 @@ export class GraphEngine {
     setStyle(this.badgeOverlay, "zIndex", "1");
     setStyle(this.badgeOverlay, "pointerEvents", "auto");
     this.badgeOverlay.draggable = false;
+    this.badgeOverlay.addEventListener("mouseover", this.onBadgeHover);
+    this.badgeOverlay.addEventListener("mouseout", this.onBadgeHover);
     this.badgeOverlay.addEventListener("wheel", this.onWheelBound, { passive: false });
     this.badgeOverlay.addEventListener("mousedown", this.onMouseDownBound);
     this.badgeOverlay.addEventListener("dblclick", this.onDoubleClickBound);
@@ -1702,7 +1717,11 @@ export class GraphEngine {
     this.lastLinkTypeSourceFiles = options.linkTypeSourceFiles ?? files;
     this.currentFiles = new Set(files.map((f) => f.path));
     this.badgeYamlLinkPresenceCache.clear();
-    this.rootFilePaths = new Set((options.rootFilePaths ?? files.map((f) => f.path)).map((path) => String(path ?? "").trim()).filter(Boolean));
+    // The expansion service holds this Set across graph updates.
+    this.rootFilePaths.clear();
+    for (const path of options.rootFilePaths ?? files.map(f => f.path)) {
+      if (path.trim()) this.rootFilePaths.add(path.trim());
+    }
     this.filterFilePaths = new Set((options.filterFilePaths ?? []).map((path) => String(path ?? "").trim()).filter(Boolean));
     this.currentFilterId = String(options.filterId ?? "").trim() || null;
     this.edgeLinkTypeDefinitions = options.edgeLinkTypeDefinitions;
@@ -2087,12 +2106,10 @@ export class GraphEngine {
           expansionProperties,
           String(lt.linkType ?? ""),
           String(lt.linkDirection ?? ""),
-          String(Number.isFinite(Number(lt.linkXAxis)) ? Number(lt.linkXAxis) : ""),
-          String(Number.isFinite(Number(lt.linkYAxis)) ? Number(lt.linkYAxis) : ""),
-          String(Number.isFinite(Number(lt.linkDistance)) ? Number(lt.linkDistance) : ""),
-          String(Number.isFinite(Number(lt.linkForce)) ? Number(lt.linkForce) : ""),
-          String(lt.linkLineColor ?? lt.color ?? ""),
-          String(Number.isFinite(Number(lt.linkLineThickness)) ? Number(lt.linkLineThickness) : ""),
+          String(explicitPosition(lt, "linkXAxis") ?? ""),
+          String(explicitPosition(lt, "linkYAxis") ?? ""),
+          String(explicitPosition(lt, "linkDistance") ?? ""),
+          String(explicitPosition(lt, "linkForce") ?? ""),
           String(lt.direction ?? ""),
           String(lt.linkDiscoveryDirection ?? "outgoing"),
           lt.linkDiscovery === false ? "discovery:false" : "discovery:true",
@@ -2257,7 +2274,7 @@ export class GraphEngine {
         ...(this.overlayLinkTypeDefinitions ?? [])
       ];
     const identity = this.expansionDefinitionIds.get(this.badgeKey(nodeId, this.normalizeLinkType(selector))) ?? selector;
-    return this.resolveEdgeCandidates([identity], enabled)[0];
+    return this.resolveEdgeCandidates([identity], this.menuOptions?.projectBadges?.() ?? enabled)[0];
   }
 
   private getEdgeCandidateSemantic(candidate: EdgeCandidate): "link" | "parent" {
@@ -2266,6 +2283,13 @@ export class GraphEngine {
   }
 
   private getVisibleEdgeCandidates(container?: EmbeddedGraphContainerState): EdgeCandidate[] {
+    if (container?.linkTypeId) {
+      const explicit = this.resolveEdgeCandidates(container.visibleLinkTypes,
+        [...container.linkTypes, ...(container.visibleLinkTypeDefinitions ?? [])]);
+      const ids = new Set(explicit.map(candidate => candidate.definition?.definitionId));
+      return explicit.concat(this.getSelectedEdgeCandidates().filter(({ definition }) =>
+        definition && this.renderVisibilityPolicy.allowsOrdinaryConnection(definition) && !ids.has(definition.definitionId)));
+    }
     return container
       ? this.resolveEdgeCandidates(container.visibleLinkTypes, [...container.linkTypes, ...(container.visibleLinkTypeDefinitions ?? [])])
       : this.resolveEdgeCandidates(this.visibleLinkTypes, [
@@ -2457,7 +2481,7 @@ export class GraphEngine {
 
   private addEmbeddedVisibleLinkTypeEdges(containerKey: string): void {
     const container = this.embeddedGraphContainers.get(containerKey);
-    if (!container || container.visibleLinkTypes.length === 0 || container.memberIds.size === 0) return;
+    if (!container || (!container.linkTypeId && !container.visibleLinkTypes.length) || container.memberIds.size === 0) return;
 
     const seen = new Set(
       this.edges.map((edge) =>
@@ -2769,7 +2793,7 @@ export class GraphEngine {
         if (eligible !== edge) refreshed = true;
         return eligible ? [eligible] : [];
       });
-      if (container.visibleLinkTypes.length === 0) continue;
+      if (!container.linkTypeId && !container.visibleLinkTypes.length) continue;
       const candidates = this.getVisibleEdgeCandidates(container);
       if (changedProperties.size && candidates.length
         && !candidates.some((candidate) => candidate.readProperties.some((property) => changedProperties.has(property)))) continue;
@@ -2858,18 +2882,6 @@ export class GraphEngine {
     return this.activeLinkTypeWritePropertyByProperty.get(normalized) ?? normalized;
   }
 
-  private normalizeLinkLineColor(color: unknown): string | undefined {
-    const raw = String(color ?? "").trim();
-    if (!raw) return undefined;
-    return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw) ? raw : undefined;
-  }
-
-  private normalizeLinkLineThickness(thickness: unknown): number | undefined {
-    const value = Number(thickness);
-    if (!Number.isFinite(value) || value <= 0) return undefined;
-    return this.clamp(value, 0.25, 16);
-  }
-
   private normalizePointerDirection(direction: unknown): LinkPointerDirection {
     const raw = String(direction ?? "outgoing").trim().toLowerCase();
     if (raw === "incoming" || raw === "none") return raw;
@@ -2892,7 +2904,8 @@ export class GraphEngine {
     const instanceId = this.nodeMap.get(edge.from)?.embeddedInstanceId;
     if (instanceId) {
       const container = this.embeddedGraphContainers.get(instanceId);
-      return container?.linkTypes.find(matches) ?? container?.visibleLinkTypeDefinitions?.find(matches);
+      return container?.linkTypes.find(matches) ?? container?.visibleLinkTypeDefinitions?.find(matches)
+        ?? (container?.linkTypeId ? this.activeNodeBadgeLinkTypes.find(matches) : undefined);
     }
     return this.activeNodeBadgeLinkTypes.find(matches)
       ?? this.overlayLinkTypeDefinitions?.find(matches)
@@ -2900,11 +2913,8 @@ export class GraphEngine {
   }
 
   private getDefinitionEdgeVisualConfig(definition: O3LinkType): LinkTypeVisualConfig {
-    const color = this.normalizeLinkLineColor(definition.linkLineColor ?? definition.color);
-    const thickness = this.normalizeLinkLineThickness(definition.linkLineThickness);
     return {
-      ...(color ? { color } : {}),
-      ...(Number.isFinite(thickness) ? { thickness } : {}),
+      ...resolveAppearance(definition),
       pointerDirection: this.normalizePointerDirection(definition.pointerDirection)
     };
   }
@@ -2913,7 +2923,8 @@ export class GraphEngine {
     if (highlighted) return "rgba(120, 200, 255, 0.9)";
     const visual = this.getEdgeVisualConfig(edge);
     if (visual.color) return visual.color;
-    if (edge.mode === "overlay") return "rgba(150, 170, 190, 0.42)";
+    if (edge.mode === "overlay") return visual.opacity === undefined ? "rgba(150, 170, 190, 0.42)" : "rgb(150, 170, 190)";
+    if (edge.relationship === "parent" && visual.opacity !== undefined) return "rgb(110, 150, 220)";
     if (edge.relationship === "parent") return `rgba(110, 150, 220, ${alpha.toFixed(3)})`;
     return this.getCssColorVariable("--text-muted", "#888888");
   }
@@ -2938,6 +2949,23 @@ export class GraphEngine {
     if (!from.embeddedInstanceId || from.embeddedInstanceId !== to.embeddedInstanceId) return 1;
     const container = this.embeddedGraphContainers.get(from.embeddedInstanceId);
     return container ? this.getEmbeddedContainerRenderTransform(container).scale : this.getEmbeddedNodeVisualScale(from);
+  }
+
+  private drawConnection(edge: Edge, x: number, y: number, endX: number, endY: number, color: string, width: number) {
+    const visual = this.getEdgeVisualConfig(edge);
+    const dash = visual.dash ?? (this.shouldRenderEdgeDashed(edge) ? [5, 5] : []);
+    this.ctx.save();
+    this.ctx.globalAlpha *= visual.opacity ?? 1;
+    this.ctx.strokeStyle = color;
+    this.ctx.lineWidth = width;
+    this.ctx.setLineDash(dash);
+    this.ctx.beginPath();
+    this.ctx.moveTo(x, y);
+    this.ctx.lineTo(endX, endY);
+    this.ctx.stroke();
+    this.ctx.setLineDash([]);
+    this.drawEdgeArrow(edge, x, y, endX, endY, color, width);
+    this.ctx.restore();
   }
 
   private drawEdgeArrow(
@@ -2970,8 +2998,8 @@ export class GraphEngine {
     const renderScale = this.getEdgeEmbeddedRenderScale(edge);
     const strokeWidth = Number.isFinite(lineWidth) ? Math.max(0.35, lineWidth) : 1;
     const zoomScale = Math.max(0.25, Math.min(1.8, this.camera.zoom * renderScale));
-    const arrowLength = Math.max(2.5, Math.min(40, strokeWidth * 4.2 + 8 * zoomScale));
-    const arrowWidth = Math.max(1.8, Math.min(30, strokeWidth * 2.4 + 5 * zoomScale));
+    const arrowLength = Math.max(2.5, Math.min(40, strokeWidth * 4.2 + 8 * zoomScale)) * (visual.head ?? 1);
+    const arrowWidth = Math.max(1.8, Math.min(30, strokeWidth * 2.4 + 5 * zoomScale)) * (visual.head ?? 1);
     const tipOffset = targetRadius + Math.max(1.2, strokeWidth * 0.85);
     if (dist <= tipOffset + arrowLength * 0.55) return;
     const tipX = targetX - (dx / dist) * tipOffset;
@@ -2992,44 +3020,6 @@ export class GraphEngine {
     this.ctx.fill();
     this.ctx.stroke();
     this.ctx.restore();
-  }
-
-  private normalizeGroupingRules(raw: GroupingRule[]): GroupingRule[] {
-    if (!Array.isArray(raw)) return [];
-    const out: GroupingRule[] = [];
-    for (const item of raw) {
-      if (!item || typeof item !== "object") continue;
-      const property = String(item.property ?? "").trim();
-      const operator = item.operator === "contains" || item.operator === "exists" ? item.operator : "equals";
-      const value = String(item.value ?? "").trim();
-      const color = String(item.color ?? "#4caf50").trim() || "#4caf50";
-      const icon = String(item.icon ?? "").trim();
-      const iconSourcePath = String(item.iconSourcePath ?? "").trim();
-      if (!property) continue;
-      out.push({
-        property,
-        operator,
-        ...(operator === "exists" ? {} : { value }),
-        color,
-        ...(typeof item.colorExplicit === "boolean" ? { colorExplicit: item.colorExplicit } : {}),
-        ...(icon ? { icon } : {}),
-        ...(iconSourcePath ? { iconSourcePath } : {})
-      });
-    }
-    return out;
-  }
-
-  private normalizeGroupingPropertyOptions(raw: string[]): string[] {
-    if (!Array.isArray(raw)) return [];
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const item of raw) {
-      const value = String(item ?? "").trim();
-      if (!value || seen.has(value)) continue;
-      seen.add(value);
-      out.push(value);
-    }
-    return out.sort((a, b) => a.localeCompare(b));
   }
 
   private clamp(value: number, min: number, max: number): number {
@@ -3083,17 +3073,31 @@ export class GraphEngine {
     ];
   }
 
-  /** Update live badge glyphs and report whether the edit was confined to the icon property. */
+  /** Refresh connection and badge presentation and leave other metadata changes to normal hydration. */
   refreshLinkTypeBadgeIcon(next: O3LinkType, registered?: O3LinkType): boolean {
     const definitions = new Set(this.getRuntimeLinkTypeDefinitions()
       .filter((definition) => definition.definitionId === next.definitionId));
     if (registered?.definitionId === next.definitionId) definitions.add(registered);
+    for (const def of this.overlayLinkTypeDefinitions ?? []) {
+      if (def.definitionId === next.definitionId) definitions.add(def);
+    }
     const before = definitions.values().next().value;
     if (!before) return false;
-
+    if ([...definitions].every(def => def.canRefreshAppearance(next))
+      && [...definitions].some(def => JSON.stringify(def.appearanceDraft) !== JSON.stringify(next.appearanceDraft))) {
+      for (const def of definitions) def.refreshAppearance(next);
+      for (const def of this.activeNodeBadgeLinkTypes) {
+        if (allowsRelationshipEdges(def)) this.activeLinkTypeVisualByProperty.set(
+          this.normalizeLinkType(def.property), this.getDefinitionEdgeVisualConfig(def));
+      }
+      this.requestRender();
+      return true;
+    }
+    const moved = [...definitions].some(definition => definition.badgePosition !== next.badgePosition);
     const redraw = [...definitions].some((definition) => definition.linkTypeIcon !== next.linkTypeIcon);
     let requestChanged = false;
     for (const definition of definitions) {
+      definition.badgePosition = next.badgePosition;
       if (definition.applyBadgeIconFrom(next)) requestChanged = true;
     }
     if (redraw) {
@@ -3102,10 +3106,18 @@ export class GraphEngine {
       for (const badge of Array.from(badges ?? [])) {
         if (badge.dataset.o3BadgeDefinitionId !== next.definitionId) continue;
         const icon = badge.querySelector<HTMLElement>(".o3-node-badge-icon");
-        if (icon) renderLinkTypeBadgeIcon(icon, iconKind, next.linkTypeIcon, getIcon);
+        if (icon) {
+          renderLinkTypeBadgeIcon(icon, iconKind, next.linkTypeIcon, getIcon);
+          const retained = this.retainedBadges?.get(badge.dataset.o3ExpansionKey ?? "");
+          if (retained?.badgeEl === badge) retained.icon = next.linkTypeIcon;
+        }
       }
     }
-    return requestChanged && [...definitions].every((definition) => definition.hasSameDefinitionExceptBadgeIcon(next));
+    if (moved || (redraw && (this.retainedBadges?.size || this.getRuntimeLinkTypeDefinitions().some(definition => definition.badgePosition)))) {
+      this.badgesDirty = true;
+      this.requestRender();
+    }
+    return (moved || requestChanged) && [...definitions].every((definition) => definition.hasSameDefinitionExceptBadgeIcon(next));
   }
 
   private isBadgeExpanded(sourcePath: string, linkType: string, definition?: O3LinkType): boolean {
@@ -3120,6 +3132,8 @@ export class GraphEngine {
     return this.expandedByBadge.has(this.badgeKey(source, type));
   }
 
+  private badgeVisuals = new WeakMap<HTMLElement, string>();
+
   private setNodeBadgeVisualState(
     badge: HTMLElement,
     sourcePath: string,
@@ -3133,6 +3147,10 @@ export class GraphEngine {
     const baseColor = this.getBadgeBaseColor(linkType, options.color);
     const symbol = expanded ? "-" : "+";
     const compact = this.camera.zoom < this.badgeFarViewThreshold;
+    const visuals = this.badgeVisuals ??= new WeakMap();
+    const state = JSON.stringify([label, linkType, expanded, compact, hasYamlLinks, baseColor]);
+    if (visuals.get(badge) === state) return;
+    visuals.set(badge, state);
     const displayedLabel = compact ? this.getCompactBadgeLabel(label) : label;
     const labelElement = badge.querySelector<HTMLElement>(".o3-node-badge-label");
     if (labelElement) {
@@ -3140,10 +3158,10 @@ export class GraphEngine {
     } else {
       badge.textContent = displayedLabel ? `${symbol} ${displayedLabel}` : symbol;
     }
-    badge.title = `${expanded ? "Collapse" : "Expand"} ${label || linkType}${hasYamlLinks ? "" : " (no YAML links)"}`;
-    badge.setAttribute("aria-label", badge.title);
+    const title = `${expanded ? "Collapse" : "Expand"} ${label || linkType}${hasYamlLinks ? "" : " (no YAML links)"}`;
+    badge.title = title;
+    badge.setAttribute("aria-label", title);
     badge.dataset.o3ExpansionState = expanded ? "expanded" : "collapsed";
-    badge.dataset.o3BadgeCompact = compact ? "true" : "false";
     badge.dataset.o3BadgePopulated = hasYamlLinks ? "true" : "false";
     badge.classList.toggle("o3-node-badge--expanded", expanded);
     badge.classList.toggle("o3-node-badge--empty", !hasYamlLinks);
@@ -3374,13 +3392,12 @@ export class GraphEngine {
 
   private positionNodeBadgeAnchor(
     anchor: HTMLElement,
-    badgeEl: HTMLElement,
+    width: number,
+    height: number,
     desiredX: number,
     desiredY: number,
     occupiedRects: Array<{ left: number; top: number; right: number; bottom: number }>
   ): void {
-    const width = Math.max(1, badgeEl.offsetWidth);
-    const height = Math.max(1, badgeEl.offsetHeight);
     const xStep = Math.max(6, Math.round(width * 0.2));
     const yStep = Math.max(6, Math.round(height * 0.65));
 
@@ -3413,8 +3430,7 @@ export class GraphEngine {
       }
     }
 
-    setStyle(anchor, "left", `${chosen.x}px`);
-    setStyle(anchor, "top", `${chosen.y}px`);
+    this.moveBadge(anchor, chosen.x, chosen.y);
     occupiedRects.push({
       left: chosen.x,
       top: chosen.y,
@@ -3499,24 +3515,9 @@ export class GraphEngine {
     this.menuOptions.onLinkTypePhysicsChange?.(snapshot);
   }
 
-  private emitGroupingRules() {
-    this.menuOptions.onGroupingRulesChange?.(this.groupingRules.map(rule => ({ ...rule })));
-  }
-
-  setGroupingRules(rules: GroupingRule[]): void {
-    this.groupingRules = this.normalizeGroupingRules(rules);
-    if (this.settingsOpen) {
-      this.buildSettingsMenu();
-    }
+  refreshGroupStyles(): void {
     this.updateNodeColors();
     this.updateEmbeddedContainerInheritedColors();
-  }
-
-  setGroupingPropertyOptions(properties: string[]): void {
-    this.groupingPropertyOptions = this.normalizeGroupingPropertyOptions(properties);
-    if (this.settingsOpen) {
-      this.buildSettingsMenu();
-    }
   }
 
   updateNodeColors(nodeIds?: string[]): void {
@@ -3560,25 +3561,13 @@ export class GraphEngine {
     const definition = this.getEdgeDefinition(edge);
     const fileConfig = definition
       ? (definition.linkType === "Direction Based" ? undefined : {
-          preferredDistance: definition.linkDistance, strength: definition.linkForce
+          preferredDistance: explicitPosition(definition, "linkDistance"), strength: explicitPosition(definition, "linkForce")
         })
       : this.activeLinkTypePhysicsByProperty.get(physicsKey);
     const config = this.getLinkTypePhysicsConfig(physicsKey);
     return {
-      preferredDistance: this.clamp(
-        Number.isFinite(fileConfig?.preferredDistance)
-          ? Number(fileConfig?.preferredDistance)
-          : (Number.isFinite(config.preferredDistance) ? Number(config.preferredDistance) : this.linkDistance),
-        20,
-        800
-      ),
-      strength: this.clamp(
-        Number.isFinite(fileConfig?.strength)
-          ? Number(fileConfig?.strength)
-          : (Number.isFinite(config.strength) ? Number(config.strength) : this.linkStrength),
-        0.001,
-        0.3
-      )
+      preferredDistance: fileConfig?.preferredDistance ?? this.clamp(config.preferredDistance ?? this.linkDistance, 20, 800),
+      strength: fileConfig?.strength ?? this.clamp(config.strength ?? this.linkStrength, 0.001, 0.3)
     };
   }
 
@@ -3749,48 +3738,6 @@ export class GraphEngine {
       return;
     }
     this.collapsePreviewNodeIds = this.computeCollapsePreviewNodeIds(nodeId, linkType);
-  }
-
-  private ensureBadgeButton(node: GraphNode, linkType: string): HTMLButtonElement {
-    const key = this.badgeKey(node.id, linkType);
-    const existing = this.nodeBadgeButtons.get(key);
-    if (existing) {
-      this.setBadgeButtonVisualState(existing, node.id, linkType);
-      return existing;
-    }
-
-    const button = this.createElement("button");
-    button.type = "button";
-    button.classList.add("o3-node-badge");
-    setStyle(button, "position", "absolute");
-    setStyle(button, "transform", "translate(-50%, -50%)");
-    setStyle(button, "pointerEvents", "auto");
-    button.addEventListener("mouseenter", () => {
-      button.classList.add("o3-node-badge--hover");
-      this.updateCollapsePreviewForBadge(node.id, linkType);
-    });
-    button.addEventListener("mouseleave", () => {
-      button.classList.remove("o3-node-badge--hover");
-      this.clearCollapsePreview();
-    });
-    ["mousedown", "mouseup", "click"].forEach(evt => {
-      button.addEventListener(evt, (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-      });
-    });
-    button.addEventListener("click", () => {
-      this.clearCollapsePreview();
-      void this.graphController.executeBadge({
-        type: "toggle-badge",
-        badgeId: key
-      });
-    });
-
-    this.setBadgeButtonVisualState(button, node.id, linkType);
-    this.badgeOverlay.appendChild(button);
-    this.nodeBadgeButtons.set(key, button);
-    return button;
   }
 
   private renderPinIcon(node: GraphNode): HTMLButtonElement | null {
@@ -4329,85 +4276,93 @@ export class GraphEngine {
       selected: this.graphStore.isNodeSelected(node.id),
       dragRevealTarget: this.dragBadgeRevealNodeId === node.id
     };
-    if (this.renderVisibilityPolicy.shouldShowNodeBadges(context)) return true;
-    return this.getBadgeLinkTypesForNode(node).some((linkType) =>
-      this.renderVisibilityPolicy.shouldShowBadge({
-        ...context,
-        semantic: linkType.semantic,
-        hasRelationships: this.hasBadgeYamlLinksForLinkType(node.sourcePath, linkType)
-      })
-    );
+    return this.renderVisibilityPolicy.shouldShowNodeBadges(context);
   }
 
   private syncNodeBadges(): void {
     if (!this.badgeOverlay) return;
-    if (this.badgesDirty) {
-      this.refreshNodeBadgeDefinitions();
+    if (this.badgesDirty) this.refreshNodeBadgeDefinitions();
+    this.renderBadges();
+  }
+
+  private retainedBadges = new Map<string, {
+    node: GraphNode; definition: O3LinkType; anchor: HTMLElement; badgeEl: HTMLElement;
+    icon?: string; property: string;
+  }>();
+  private badgeStrips = new Map<string, HTMLElement>();
+  private hoveredBadge?: HTMLElement;
+
+  private onBadgeHover = (event: MouseEvent): void => {
+    const target = event.target as Element | null;
+    const badge = target?.closest<HTMLElement>(".o3-node-badge");
+    if (!badge || badge.contains(event.relatedTarget as Node | null)) return;
+    const live = this.retainedBadges.get(badge.dataset.o3ExpansionKey ?? "");
+    if (live?.badgeEl !== badge) return;
+    if (event.type === "mouseover") {
+      this.hoveredBadge = badge;
+      badge.classList.add("o3-node-badge--hover");
+      this.updateCollapsePreviewForBadge(live.node.id, live.property);
+    } else if (this.hoveredBadge === badge) {
+      badge.classList.remove("o3-node-badge--hover");
+      this.hoveredBadge = undefined;
+      this.clearCollapsePreview();
     }
+  };
 
-    const neededKeys = new Set<string>();
-
-    for (const node of this.nodes) {
-      if (!this.shouldShowNodeBadges(node)) continue;
-      if (!this.graphStore.isNodeSelected(node.id)
-        && !this.showAllLinkTypeBadgesHeld
-        && this.dragBadgeRevealNodeId !== node.id) {
-        continue;
+  private orderBadgeElements(parent: HTMLElement, elements: HTMLElement[]): void {
+    // Leave unrelated overlay controls alone. Only move out-of-order survivors.
+    let previous: HTMLElement | undefined;
+    for (const element of elements) {
+      if (element.parentElement && element.parentElement !== parent) parent.appendChild(element);
+      if (previous && element.previousElementSibling !== previous && element.parentElement === parent) {
+        parent.insertBefore(element, previous.nextSibling);
       }
-      const badgeTypes = this.nodeParentBadgeTypes.get(node.id) ?? [];
-      if (badgeTypes.length === 0) continue;
-
-      const embeddedContainer = this.getExpandedEmbeddedContainerForOrigin(node.id);
-      const renderedCenter = this.getRenderedNodeCenter(node);
-      const useLensFrameAnchor = Boolean(embeddedContainer && !node.embeddedInstanceId);
-      const sx = useLensFrameAnchor
-        ? (embeddedContainer.right + this.camera.x) * this.camera.zoom
-        : (renderedCenter.x + this.camera.x) * this.camera.zoom;
-      const sy = useLensFrameAnchor
-        ? (embeddedContainer.top + this.camera.y) * this.camera.zoom
-        : (renderedCenter.y + this.camera.y) * this.camera.zoom;
-      const count = badgeTypes.length;
-      const baseRadius = (this.getRenderedNodeRadius(node) * this.camera.zoom) + 28;
-      const orbitRadius = Math.max(24, baseRadius + (count * 10));
-      const angleStep = (Math.PI * 2) / count;
-
-      for (let i = 0; i < count; i++) {
-        const linkType = badgeTypes[i];
-        const angle = (-Math.PI / 2) + (i * angleStep);
-        const x = sx + (Math.cos(angle) * orbitRadius);
-        const y = sy + (Math.sin(angle) * orbitRadius);
-        const key = this.badgeKey(node.id, linkType);
-        neededKeys.add(key);
-
-        const button = this.ensureBadgeButton(node, linkType);
-        setStyle(button, "width", "auto");
-        setStyle(button, "minWidth", "unset");
-        setStyle(button, "left", `${x}px`);
-        setStyle(button, "top", `${y}px`);
-        setStyle(button, "display", "block");
-      }
+      previous = element;
     }
+  }
 
-    for (const [key, button] of Array.from(this.nodeBadgeButtons.entries())) {
-      if (neededKeys.has(key)) continue;
-      button.remove();
-      this.nodeBadgeButtons.delete(key);
-    }
+  private moveBadge(anchor: HTMLElement, x: number, y: number): void {
+    if (anchor.style.left !== x + "px") setStyle(anchor, "left", x + "px");
+    if (anchor.style.top !== y + "px") setStyle(anchor, "top", y + "px");
+  }
+
+  private cancelBadgeGesture?: () => void;
+
+  private badgeNodeGeometry(node: GraphNode) {
+    const center = this.getRenderedNodeCenter(node);
+    const { x, y, zoom } = this.camera;
+    return {
+      sx: (center.x + x) * zoom,
+      sy: (center.y + y) * zoom,
+      radius: this.getRenderedNodeRadius(node) * zoom
+    };
   }
 
   private renderBadges(): void {
     if (!this.badgeOverlay) return;
-    for (const button of this.nodeBadgeButtons.values()) {
-      button.remove();
-    }
-    this.nodeBadgeButtons.clear();
-    for (const element of Array.from(this.badgeOverlay.querySelectorAll(".o3-node-badge, .o3-node-badge-anchor, .o3-embedded-graph-badge"))) {
-      element.remove();
-    }
+    if (this.cancelBadgeGesture && !this.badgesDirty
+      && !Array.from(this.retainedBadges.values()).some(({ node }) => !this.shouldShowNodeBadges(node))) return;
+    const previous = this.retainedBadges ??= new Map();
+    const next: typeof previous = new Map();
+    const icons = new Map<O3LinkType, HTMLElement>();
+    const strips = this.badgeStrips ??= new Map();
+    const usedStrips = new Set<string>();
+    const ordered: HTMLElement[] = [];
+    const focused = previous.size ? this.badgeOverlay.ownerDocument?.activeElement : null;
 
+    type PendingBadge = {
+      anchor: HTMLElement; badgeEl: HTMLElement; side?: string;
+      desiredX: number; desiredY: number; width: number; height: number;
+    };
+    const layouts: Array<{
+      node: GraphNode;
+      sx: number; sy: number; radius: number; bounds: ReturnType<GraphEngine["badgeGroupBounds"]>; badges: PendingBadge[];
+    }> = [];
     for (const node of this.nodes) {
+      // The embedded timeline supplies its own rail for these same members.
+      if (node.embeddedInstanceId && node.embeddedOrigin?.kind !== "expansion" && this.menuOptions?.lensSettings
+        && this.embeddedGraphContainers.get(node.embeddedInstanceId)?.lensView === "gantt") continue;
       if (!this.shouldShowNodeBadges(node)) continue;
-      const occupiedRects: Array<{ left: number; top: number; right: number; bottom: number }> = [];
       const file = this.app.vault.getAbstractFileByPath(node.sourcePath);
       if (!(file instanceof TFile)) continue;
 
@@ -4415,19 +4370,13 @@ export class GraphEngine {
         this.shouldRenderLinkTypeBadge(node, linkType)
       );
 
-      const embeddedContainer = this.getExpandedEmbeddedContainerForOrigin(node.id);
-      const renderedCenter = this.getRenderedNodeCenter(node);
-      const useLensFrameAnchor = Boolean(embeddedContainer && !node.embeddedInstanceId);
-      const sx = useLensFrameAnchor
-        ? (embeddedContainer.right + this.camera.x) * this.camera.zoom
-        : (renderedCenter.x + this.camera.x) * this.camera.zoom;
-      const sy = useLensFrameAnchor
-        ? (embeddedContainer.top + this.camera.y) * this.camera.zoom
-        : (renderedCenter.y + this.camera.y) * this.camera.zoom;
-      const radius = useLensFrameAnchor ? 0 : this.getRenderedNodeRadius(node) * this.camera.zoom;
-
       if (matchingLinkTypes.length === 0) continue;
 
+      const { sx, sy, radius } = this.badgeNodeGeometry(node);
+      const configured = matchingLinkTypes.some(type => type.badgePosition);
+      const bounds = configured ? this.badgeGroupBounds(node, sx, sy, radius) : null;
+      if (configured && !bounds) continue;
+      const badges: PendingBadge[] = [];
       for (let i = 0; i < matchingLinkTypes.length; i++) {
         const linkType = matchingLinkTypes[i];
         const normalizedProperty = this.linkTypeLegacyId(linkType);
@@ -4438,72 +4387,218 @@ export class GraphEngine {
         const badgeLabel = String(linkType.key ?? linkType.property ?? "").trim() || normalizedProperty;
         const desiredX = sx + radius + 4;
         const desiredY = sy - radius - 4 - (i * 14);
-        const anchor = this.createElement("div");
-        anchor.className = "o3-node-badge-anchor";
-        anchor.dataset.o3ExpansionKey = expansionKey;
-        setStyle(anchor, "position", "absolute");
-        setStyle(anchor, "left", `${desiredX}px`);
-        setStyle(anchor, "top", `${desiredY}px`);
-        setStyle(anchor, "pointerEvents", "auto");
-        this.badgeOverlay.appendChild(anchor);
+        if (next.has(expansionKey)) continue;
+        let entry = previous.get(expansionKey);
+        if (!entry) {
+          const anchor = this.createElement("div");
+          anchor.className = "o3-node-badge-anchor";
+          anchor.dataset.o3ExpansionKey = expansionKey;
+          setStyle(anchor, "position", "absolute");
+          setStyle(anchor, "left", desiredX + "px");
+          setStyle(anchor, "top", desiredY + "px");
+          setStyle(anchor, "pointerEvents", "auto");
+          this.badgeOverlay.appendChild(anchor);
 
-        const badge = new O3NodeBadge(anchor, linkType, (type, modifiers) => {
-          const owner = this.getEmbeddedClipContainerForNode(node);
-          if (owner) this.focusGraphLens(owner);
-          if (modifiers) {
-            void this.graphController.executeBadgeInteraction({
-              type: "badge-interaction",
-              badgeId: expansionKey,
-              modifiers
-            });
-            return;
-          }
-          void this.graphController.executeBadge({ type, badgeId: expansionKey });
-        }, getIcon);
-        badge.render();
-        const badgeEl = anchor.querySelector(".o3-node-badge") as HTMLElement | null;
-        if (badgeEl) {
+          // Resolve through the current map so detached controls cannot dispatch.
+          const current = () => {
+            const live = this.retainedBadges.get(expansionKey);
+            return live?.anchor === anchor ? live : undefined;
+          };
+          const badge = new O3NodeBadge(anchor, linkType, type => {
+            const live = current();
+            if (!live) return;
+            const owner = this.getEmbeddedClipContainerForNode(live.node);
+            if (owner) this.focusGraphLens(owner);
+            void this.graphController.executeBadge({ type, badgeId: expansionKey });
+          }, getIcon, (event, el, click) => {
+            const live = current();
+            return !!live && this.startBadgeGesture(live.node, live.definition, event, el, click);
+          });
+          // The visual pass supplies the expanded or compact label before measurement.
+          const badgeEl = badge.render("", icons);
           badgeEl.dataset.o3ExpansionKey = expansionKey;
           badgeEl.dataset.o3BadgeDefinitionId = badgeIdentity;
-          badgeEl.dataset.o3BadgeCompact = this.camera.zoom < this.badgeFarViewThreshold ? "true" : "false";
-          this.setNodeBadgeVisualState(badgeEl, node.id, normalizedProperty, badgeLabel, {
-            hasYamlLinks,
-            color: linkType.color,
-            definition: linkType
-          });
-          this.positionNodeBadgeAnchor(anchor, badgeEl, desiredX, desiredY, occupiedRects);
+          entry = { node, definition: linkType, anchor, badgeEl, icon: linkType.linkTypeIcon, property: normalizedProperty };
+        } else {
+          const el = entry.badgeEl;
+          const kind = getLinkTypeBadgeIconKind(linkType);
+          const old = el.dataset.o3BadgeIcon;
+          if (old !== kind || entry.icon !== linkType.linkTypeIcon) {
+            const icon = el.querySelector<HTMLElement>(".o3-node-badge-icon")!;
+            el.classList.remove("o3-node-badge--" + old);
+            el.classList.add("o3-node-badge--" + kind);
+            icon.classList.remove("o3-node-badge-icon--" + old);
+            icon.classList.add("o3-node-badge-icon--" + kind);
+            el.dataset.o3BadgeIcon = kind;
+            renderLinkTypeBadgeIcon(icon, kind, linkType.linkTypeIcon, getIcon);
+            entry.icon = linkType.linkTypeIcon;
+          }
+          if (el.dataset.o3BadgeSemantic !== linkType.semantic) el.dataset.o3BadgeSemantic = linkType.semantic;
+          if (this.hoveredBadge === el && (entry.node !== node || entry.property !== normalizedProperty)) {
+            this.updateCollapsePreviewForBadge(node.id, normalizedProperty);
+          }
+          entry.node = node;
+          entry.definition = linkType;
+          entry.property = normalizedProperty;
         }
+        next.set(expansionKey, entry);
+        const { anchor, badgeEl } = entry;
+        const compact = String(this.camera.zoom < this.badgeFarViewThreshold);
+        if (!previous.size || badgeEl.dataset.o3BadgeCompact !== compact) badgeEl.dataset.o3BadgeCompact = compact;
+        this.setNodeBadgeVisualState(badgeEl, node.id, normalizedProperty, badgeLabel, {
+          hasYamlLinks, color: linkType.color, definition: linkType
+        });
+        badges.push({ anchor, badgeEl, side: linkType.badgePosition, desiredX, desiredY, width: 0, height: 0 });
+      }
+      if (badges.length) layouts.push({ node, sx, sy, radius, bounds, badges });
+    }
+
+    for (const [key, entry] of previous) {
+      if (!next.has(key)) entry.anchor.remove();
+    }
+    this.retainedBadges = next;
+
+    // Keep all layout reads together, including across different node occurrences.
+    for (const { badges } of layouts) {
+      for (const badge of badges) {
+        badge.width = Math.max(1, badge.badgeEl.offsetWidth);
+        badge.height = Math.max(1, badge.badgeEl.offsetHeight);
       }
     }
+
+    for (const { node, sx, sy, radius, bounds, badges } of layouts) {
+      if (bounds) {
+        const strip = this.placeBadgeGroups(node, bounds, sx, sy, radius, badges);
+        if (strip) {
+          ordered.push(strip);
+          usedStrips.add(node.id);
+        } else {
+          for (const item of badges) ordered.push(item.anchor);
+        }
+        continue;
+      }
+      const occupiedRects: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+      for (const { anchor, width, height, desiredX, desiredY } of badges) {
+        ordered.push(anchor);
+        this.positionNodeBadgeAnchor(anchor, width, height, desiredX, desiredY, occupiedRects);
+      }
+    }
+    // A fresh overlay was appended in display order unless a strip regrouped it.
+    if (previous.size || usedStrips.size) this.orderBadgeElements(this.badgeOverlay, ordered);
+    for (const [id, strip] of strips) {
+      if (usedStrips.has(id)) continue;
+      strip.remove();
+      strips.delete(id);
+    }
+    if (this.hoveredBadge && !next.has(this.hoveredBadge.dataset.o3ExpansionKey!)) {
+      this.hoveredBadge = undefined;
+      this.clearCollapsePreview();
+    }
+    if (focused && focused !== focused.ownerDocument.activeElement && this.badgeOverlay.contains(focused)) {
+      (focused as HTMLElement).focus({ preventScroll: true });
+    }
+  }
+
+  private badgeGroupBounds(node: GraphNode,
+    sx: number, sy: number, radius: number) {
+    const { x, y, zoom } = this.camera;
+    const screen = (container: EmbeddedGraphContainerState) => {
+      const bounds = this.getGraphLensBounds(container);
+      return { left: (bounds.left + x) * zoom, right: (bounds.right + x) * zoom,
+        top: (bounds.top + y) * zoom, bottom: (bounds.bottom + y) * zoom };
+    };
+    const box = { left: sx - radius, right: sx + radius, top: sy - radius, bottom: sy + radius };
+    const owner = this.getEmbeddedClipContainerForNode(node);
+    const clip = owner ? screen(owner) : { left: 0, top: 0, right: this.canvas.width, bottom: this.canvas.height };
+    if (box.right < clip.left || box.left > clip.right || box.bottom < clip.top || box.top > clip.bottom) {
+      return null;
+    }
+    return { box, clip };
+  }
+
+  private placeBadgeGroups(node: GraphNode,
+    bounds: NonNullable<ReturnType<GraphEngine["badgeGroupBounds"]>>, sx: number, sy: number,
+    radius: number, badges: Array<{ anchor: HTMLElement; side?: string; width: number; height: number }>): HTMLElement | undefined {
+    const { box, clip } = bounds;
+    const occupied = [box];
+    let below = box.bottom;
+    if (node.label && (this.shouldDrawNodeLabels() || this.graphStore.isNodeSelected(node.id))) {
+      const size = this.getEmbeddedLabelFontSize(node);
+      this.ctx.save();
+      this.ctx.font = `${size}px sans-serif`;
+      const half = this.ctx.measureText(node.label).width / 2;
+      this.ctx.restore();
+      const top = sy + Math.max(radius + 4, 8);
+      below = top + size + 2;
+      occupied.push({ left: sx - half, right: sx + half, top, bottom: below });
+    }
+    const sides = ["right", "left", "over", "under"];
+    const groups = sides.map(side => badges.filter(b => b.side === side)).filter(group => group.length);
+    groups.push(...badges.filter(b => !b.side).map(b => [b]));
+    const placements: Array<{ anchor: HTMLElement; left: number; top: number }> = [];
+    for (const group of groups) {
+      const width = group.reduce((sum, item) => sum + item.width + 4, -4);
+      const height = Math.max(...group.map(item => item.height));
+      const preferred = group[0].side;
+      const order = preferred ? [preferred, ...sides.filter(side => side !== preferred)] : sides;
+      let found = false;
+      for (let layer = 0; layer <= groups.length && !found; layer++) {
+        for (const side of order) {
+          const vertical = side === "over" || side === "under";
+          const dx = 4 + layer * (width + 4);
+          const dy = 4 + layer * (height + 4);
+          const px = vertical ? (box.left + box.right - width) / 2 : side === "left" ? box.left - dx - width : box.right + dx;
+          const py = !vertical ? (box.top + box.bottom - height) / 2 : side === "over" ? box.top - dy - height : below + dy;
+          let left = Math.max(clip.left + 4, Math.min(px, clip.right - width - 4));
+          const top = Math.max(clip.top + 4, Math.min(py, clip.bottom - height - 4));
+          const rect = { left, top, right: left + width, bottom: top + height };
+          if (rect.right > clip.right || rect.bottom > clip.bottom || occupied.some(other => this.doBadgeRectsOverlap(other, rect))) continue;
+          occupied.push(rect);
+          for (const item of group) {
+            placements.push({ anchor: item.anchor, left, top });
+            left += item.width + 4;
+          }
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        // Keep every action reachable even when a group exceeds its enclosing frame.
+        let strip = this.badgeStrips.get(node.id);
+        if (!strip) {
+          strip = this.createElement("div");
+          strip.className = "o3-node-badge-anchor";
+          this.badgeStrips.set(node.id, strip);
+          this.badgeOverlay.appendChild(strip);
+        }
+        const height = Math.max(...badges.map(item => item.height)) + 12;
+        const style = {
+          position: "absolute", overflow: "auto", pointerEvents: "auto",
+          left: clip.left + 4 + "px", width: Math.max(1, clip.right - clip.left - 8) + "px",
+          top: (below + height + 4 <= clip.bottom ? below + 4 : Math.max(clip.top, box.top - height - 4)) + "px",
+          height: Math.min(height, clip.bottom - clip.top) + "px"
+        };
+        for (const key of Object.keys(style) as Array<keyof typeof style>) {
+          if (strip.style[key] !== style[key]) setStyle(strip, key, style[key]);
+        }
+        const items = groups.flat();
+        this.orderBadgeElements(strip, items.map(item => item.anchor));
+        let offset = 0;
+        for (const item of items) {
+          this.moveBadge(item.anchor, offset, 0);
+          offset += item.width + 4;
+        }
+        return strip;
+      }
+    }
+    for (const item of placements) this.moveBadge(item.anchor, item.left, item.top);
+    return undefined;
   }
 
   private shouldRenderLinkTypeBadge(node: GraphNode, linkType: O3LinkType): boolean {
     const property = this.normalizeLinkType(String(linkType.property ?? "").trim().toLowerCase());
     if (!property) return false;
-    if (linkType.semantic === "parent" && linkType.linkDiscoveryDirection === "incoming") {
-      if (!(this.showAllLinkTypeBadgesHeld || this.dragBadgeRevealNodeId === node.id)) {
-        const selected = this.graphStore.isNodeSelected(node.id);
-        if (!selected && !this.isParentExpansionActive(node.id, property)
-          && !this.hasBadgeYamlLinks(node.sourcePath, property)) {
-          return false;
-        }
-      }
-    }
-    const draggedNode = Boolean(
-      this.isDraggingNode
-      && this.draggedNode
-      && (this.draggedNodeOriginPositions.has(node.id) || node.id === this.draggedNode.id)
-    );
-    return this.renderVisibilityPolicy.shouldShowBadge({
-      marqueeSelectionActive: Boolean(this.marqueeSelection),
-      dragging: Boolean(this.isDraggingNode && this.draggedNode),
-      draggedNode,
-      showAll: this.showAllLinkTypeBadgesHeld,
-      selected: this.graphStore.isNodeSelected(node.id),
-      dragRevealTarget: this.dragBadgeRevealNodeId === node.id,
-      semantic: linkType.semantic,
-      hasRelationships: this.hasBadgeYamlLinksForLinkType(node.sourcePath, linkType)
-    });
+    return this.shouldShowNodeBadges(node);
   }
 
   private normalizeBadgeLinkTypeDefinitions(linkTypes: O3LinkType[]): O3LinkType[] {
@@ -5054,14 +5149,26 @@ export class GraphEngine {
       };
     this.collapseEmbeddedGraph(originNodeId, graphPath, { preserveFocus: true });
     const replaced = this.expandEmbeddedGraph(originNodeId, replacement);
-    if (replaced) return true;
+    if (replaced) {
+      this.rebindEmbeddedGestureContainers();
+      return true;
+    }
     if (previousDefinition) {
       const rollback = isLens
         ? restoreEmbeddedGraphDefinition({ ...previousDefinition, snapshots: definition.snapshots }, previousDefinition)
         : previousDefinition;
       this.expandEmbeddedGraph(originNodeId, rollback);
     }
+    this.rebindEmbeddedGestureContainers();
     return false;
+  }
+
+  private rebindEmbeddedGestureContainers(): void {
+    const current = (container: EmbeddedGraphContainerState | null): EmbeddedGraphContainerState | null =>
+      container ? this.embeddedGraphContainers.get(container.key) ?? null : null;
+    if (this.movingGraphLens) this.movingGraphLens = current(this.movingGraphLens);
+    if (this.resizingGraphLens) this.resizingGraphLens = current(this.resizingGraphLens);
+    if (this.panningEmbeddedContainer) this.panningEmbeddedContainer = current(this.panningEmbeddedContainer);
   }
 
   private preserveCutExpansionMemberships(
@@ -5109,6 +5216,7 @@ export class GraphEngine {
       ancestry: [...container.ancestry],
       lens: this.getEmbeddedGraphLensStateForContainer(container),
       embeddedGraphs: this.getEmbeddedGraphChildStates(container),
+      lensView: container.lensView, scopedLens: container.scopedLens,
       linkTypes: [...container.linkTypes],
       visibleLinkTypes: [...container.visibleLinkTypes],
       visibleLinkTypeDefinitions: [...container.visibleLinkTypeDefinitions]
@@ -5159,6 +5267,11 @@ export class GraphEngine {
     return refreshed;
   }
 
+  private openingLens(container: EmbeddedGraphContainerState) {
+    return (this.menuOptions?.projectBadges?.() ?? container.linkTypes)
+      .find(d => d.definitionId === container.linkTypeId);
+  }
+
   /**
    * Rebuilds open runtime Lens viewports after their source note changes.
    * Viewport geometry and nested expansions are retained; only the resolved
@@ -5170,15 +5283,49 @@ export class GraphEngine {
     if (!path) return false;
     let refreshed = false;
     for (const container of Array.from(this.embeddedGraphContainers.values())) {
-      if (!container.runtimeOnly || container.originSourcePath !== path || !container.linkTypeId) continue;
+      if (!container.runtimeOnly || !container.linkTypeId) continue;
       if (definitionId && container.linkTypeId !== definitionId) continue;
-      if (changedProperties.length && !container.linkTypes.some((definition) =>
-        definition.definitionId === container.linkTypeId
-        && normalizeLensReadProperties(definition.properties ?? definition.property)
-          .some((key) => changedProperties.includes(key))
-      )) continue;
+      const definition = this.openingLens(container);
+      const originChanged = container.originSourcePath === path;
+      const incoming = definition?.linkDiscoveryDirection === "incoming"
+        || definition?.linkDiscoveryDirection === "both";
+      if (!originChanged && !incoming) continue;
+      if (changedProperties.length && (!definition || !normalizeLensReadProperties(definition.properties ?? definition.property)
+        .some(key => changedProperties.includes(key)))) continue;
+      let relevant = originChanged;
+      if (!relevant && definition) {
+        relevant = Array.from(container.memberIds).some((id) => this.nodeMap.get(id)?.sourcePath === path);
+        if (!relevant) {
+          const originFile = this.app.vault.getAbstractFileByPath(container.originSourcePath);
+          if (originFile instanceof TFile) {
+            relevant = resolveLensTargets(this.linkResolver, originFile, definition).some(({ target }) => target.path === path);
+          }
+        }
+      }
+      if (!relevant) continue;
       if (this.embeddedGraphContainers.get(container.key) === container
         && this.refreshOpenLensContainer(container, reconcileCutMembership)) refreshed = true;
+    }
+    return refreshed;
+  }
+
+  /** Rebuilds open incoming Lens viewports after a vault rename moved a member path. */
+  refreshOpenLensesAfterRename(oldPathRaw: string, newPathRaw: string): boolean {
+    const oldPath = String(oldPathRaw ?? "").trim();
+    const newPath = String(newPathRaw ?? "").trim();
+    if (!oldPath || !newPath || oldPath === newPath) return false;
+    this.linkResolver.clearIncomingLinkIndex();
+    this.badgeYamlLinkPresenceCache.clear();
+    this.parentLinkTypeCache.delete(oldPath);
+    this.parentLinkTypeCache.delete(newPath);
+    let refreshed = false;
+    for (const container of Array.from(this.embeddedGraphContainers.values())) {
+      if (!container.runtimeOnly || !container.linkTypeId || container.originSourcePath === oldPath) continue;
+      const definition = this.openingLens(container);
+      if (!definition || (definition.linkDiscoveryDirection !== "incoming"
+        && definition.linkDiscoveryDirection !== "both")) continue;
+      if (this.embeddedGraphContainers.get(container.key) === container
+        && this.refreshOpenLensContainer(container)) refreshed = true;
     }
     return refreshed;
   }
@@ -5342,7 +5489,7 @@ export class GraphEngine {
 
   private refreshOpenLensContainer(container: EmbeddedGraphContainerState, reconcileCutMembership = false): boolean {
     const origin = this.nodeMap.get(container.origin);
-    const linkType = this.findRuntimeLinkTypeById(container.linkTypeId ?? "");
+    const linkType = origin && this.lensDefinitionForOrigin(origin, container.linkTypeId ?? "");
     if (!origin || !linkType) {
       this.collapseEmbeddedGraph(container.origin, container.graphPath);
       return true;
@@ -5424,10 +5571,7 @@ export class GraphEngine {
     const originNodeId = String(originNodeIdRaw ?? "").trim();
     const originNode = this.nodeMap.get(originNodeId);
     if (!originNode || !this.menuOptions.isGraphNote?.(originNode.sourcePath)) {
-      console.warn("[GraphEngine] Graph lens did not open: origin is not graph-capable", {
-        originNodeId,
-        sourcePath: originNode?.sourcePath
-      });
+      console.warn("[GraphEngine] Graph lens did not open: origin is not graph-capable");
       return false;
     }
     const graphPath = originNode.sourcePath;
@@ -5442,11 +5586,7 @@ export class GraphEngine {
       ...(originNode.stateOwnerPath ? [originNode.stateOwnerPath] : [])
     ].filter(Boolean)));
     if (ancestry.includes(graphPath)) {
-      console.warn("[GraphEngine] Graph lens did not open: cyclic embedded graph blocked", {
-        originNodeId,
-        graphPath,
-        ancestry
-      });
+      console.warn("[GraphEngine] Graph lens did not open: cyclic embedded graph blocked");
       return false;
     }
     const definition = await this.menuOptions.onEmbeddedGraphExpansionRequested?.({
@@ -5456,11 +5596,7 @@ export class GraphEngine {
       ...(originNode.stateOwnerPath ? { ownerGraphPath: originNode.stateOwnerPath } : {})
     });
     if (!definition) {
-      console.warn("[GraphEngine] Graph lens did not open: embedded graph definition empty", {
-        originNodeId,
-        graphPath,
-        hasDefinition: Boolean(definition),
-      });
+      console.warn("[GraphEngine] Graph lens did not open: embedded graph definition empty");
       return false;
     }
     const expanded = this.expandEmbeddedGraph(originNodeId, definition);
@@ -5498,7 +5634,6 @@ export class GraphEngine {
    */
   private async toggleLensLinkType(originNode: GraphNode, linkType: O3LinkType): Promise<void> {
     if (linkType.semantic !== "lens") return;
-    if (linkType.linkDiscoveryDirection !== "outgoing") return;
     const definitionId = this.linkTypeBadgeId(linkType);
     const graphPath = this.lensRuntimeGraphPath(definitionId);
     const key = this.embeddedGraphKey(originNode.id, graphPath);
@@ -5528,6 +5663,10 @@ export class GraphEngine {
     );
   }
 
+  private lensDefinitionForOrigin(origin: GraphNode, id: string): O3LinkType | undefined {
+    return this.getPersistableBadgeLinkTypesForNode(origin).find(d => d.definitionId === id);
+  }
+
   /** Builds a definition for restoring or opening a persisted Lens viewport. */
   getLensEmbeddedGraphDefinition(
     originNodeIdRaw: string,
@@ -5536,7 +5675,7 @@ export class GraphEngine {
   ): EmbeddedGraphDefinition | null {
     const originNode = this.nodeMap.get(String(originNodeIdRaw ?? "").trim());
     const definitionId = String(definitionIdRaw ?? "").trim();
-    const linkType = this.findRuntimeLinkTypeById(definitionId);
+    const linkType = originNode && this.lensDefinitionForOrigin(originNode, definitionId);
     if (!originNode || !linkType) return null;
     return this.buildLensEmbeddedGraphDefinition(originNode, linkType, ancestry);
   }
@@ -5546,7 +5685,7 @@ export class GraphEngine {
     linkType: O3LinkType,
     ancestry: string[]
   ): EmbeddedGraphDefinition | null {
-    if (linkType.semantic !== "lens" || linkType.linkDiscoveryDirection !== "outgoing") return null;
+    if (linkType.semantic !== "lens") return null;
     const sourceFile = this.app.vault.getAbstractFileByPath(originNode.sourcePath);
     if (!(sourceFile instanceof TFile)) return null;
     const definitionId = this.linkTypeBadgeId(linkType);
@@ -5560,7 +5699,21 @@ export class GraphEngine {
     const ownerPath = (parentContainer
       ? this.getEmbeddedGraphPersistenceContext(parentContainer).ownerGraphPath
       : originNode.stateOwnerPath) ?? this.menuOptions.getMembershipOwnerPath?.();
-    const targets = this.resolveLensTargets(sourceFile, linkType);
+    // A definition can repeat at successive levels. Guard the note ancestry
+    // of this instance only, so sibling branches can contain the same member.
+    const ancestors = new Set([sourceFile.path]);
+    let cursor = parentContainer;
+    while (cursor?.linkTypeId) {
+      ancestors.add(cursor.originSourcePath);
+      const parentId = this.nodeMap.get(cursor.origin)?.embeddedInstanceId;
+      cursor = parentId ? this.embeddedGraphContainers.get(parentId) : undefined;
+    }
+    const parentScope = parentContainer?.scopedLens ? parentContainer.linkTypes : undefined;
+    const scope = linkType.lensLinkTypes ? lensScope(this.app, linkType, parentScope ?? this.mergeBadgeLinkTypeDefinitions(
+      this.getPersistableBadgeLinkTypesForNode(originNode), this.menuOptions.lensDefinitions?.() ?? []
+    )) : parentScope;
+    const targets = resolveLensTargets(this.linkResolver, sourceFile, linkType)
+      .filter(({ target }) => !ancestors.has(target.path));
     const snapshots: O3GraphRuntimeNodeSnapshot[] = targets.map(({ target, properties }, index) => {
       const angle = (Math.PI * 2 * index) / targets.length;
       const distance = 120;
@@ -5584,35 +5737,19 @@ export class GraphEngine {
       linkForce: Number(linkType.linkForce) || 0.015,
       snapshots,
       ancestry,
-      linkTypes: [linkType],
+      lensView: linkType.lensView ?? parentContainer?.lensView ?? "graph",
+      scopedLens: !!scope,
+      linkTypes: scope ?? [linkType],
       // A Lens viewport inherits the graph view's resolved visibility contract.
       // This keeps default visible LinkTypes available inside the dedicated
       // Lens without changing the source graph's activeLinkTypes list.
-      visibleLinkTypes: [...visibleLinkTypes],
-      visibleLinkTypeDefinitions: [...visibleLinkTypeDefinitions]
+      visibleLinkTypes: scope ? scope.flatMap(d => d.properties) : [...visibleLinkTypes],
+      visibleLinkTypeDefinitions: scope ?? [...visibleLinkTypeDefinitions]
     };
   }
 
-  private resolveLensTargets(sourceFile: TFile, linkType: O3LinkType): LensResolvedTarget[] {
-    const properties = normalizeLensReadProperties(linkType.properties ?? linkType.property);
-    const byPath = new Map<string, LensResolvedTarget>();
-    for (const property of properties) {
-      const configured = { property, linkDiscoveryDirection: linkType.linkDiscoveryDirection };
-      for (const target of this.linkResolver.resolveLinkedTargets(sourceFile, configured, { includePropertyAliases: false })) {
-        if (target.missing) continue;
-        const existing = byPath.get(target.path);
-        if (existing) {
-          if (!existing.properties.includes(property)) existing.properties.push(property);
-          continue;
-        }
-        byPath.set(target.path, { target, properties: [property] });
-      }
-    }
-    return Array.from(byPath.values());
-  }
-
   private lensRuntimeGraphPath(definitionId: string): string {
-    return `__nosygraph_lens__/${encodeURIComponent(String(definitionId ?? "").trim())}`;
+    return lensRuntimeGraphPath(definitionId);
   }
 
   expandEmbeddedGraph(originNodeIdRaw: string, definition: EmbeddedGraphDefinition): boolean {
@@ -5621,12 +5758,25 @@ export class GraphEngine {
     const originNode = this.nodeMap.get(originNodeId);
     if (!originNode || !graphPath) return false;
     const ancestry = Array.from(new Set((definition.ancestry ?? []).map((path) => String(path ?? "").trim()).filter(Boolean)));
-    if (ancestry.includes(graphPath)) return false;
+    if (!definition.linkTypeId && ancestry.includes(graphPath)) return false;
 
     const key = this.embeddedGraphKey(originNodeId, graphPath);
     if (this.embeddedGraphContainers.has(key)) return true;
-    const enabledDefinitions = [
-      ...(definition.linkTypes ?? []),
+    // Replay saved requests against their canonical host definitions. Edge
+    // discovery still uses the viewport's own linkTypes and visible selectors.
+    const project = this.menuOptions?.projectBadges?.();
+    const inherited = new Set<O3LinkType>();
+    if (!project && definition.linkTypeId && !definition.scopedLens) {
+      for (const snapshot of definition.snapshots) for (const [property, status] of Object.entries(snapshot.badges)) {
+        if (status !== "expanded") continue;
+        const matches = this.resolveEdgeCandidates([property], [
+          ...(this.activeNodeBadgeLinkTypes ?? []), ...(definition.visibleLinkTypeDefinitions ?? [])
+        ]);
+        if (matches.length === 1 && matches[0].definition?.semantic === "link") inherited.add(matches[0].definition);
+      }
+    }
+    const enabledDefinitions = project ?? [
+      ...(definition.linkTypes ?? []), ...inherited,
       ...(definition.visibleLinkTypeDefinitions ?? [])
     ];
     const expansionCandidate = (selector: string) => this.resolveEdgeCandidates([selector], enabledDefinitions)[0];
@@ -5694,6 +5844,7 @@ export class GraphEngine {
       }
     }
 
+    const pendingOrdinary: { source: GraphNode; definition: O3LinkType }[] = [];
     for (const snapshot of snapshots) {
       const runtimeSourceId = runtimeIdBySourceId.get(snapshot.nodeId);
       if (!runtimeSourceId) continue;
@@ -5712,6 +5863,14 @@ export class GraphEngine {
           // A merged runtime member can also be owned by another active badge.
           return Boolean(paths && child.nodeId === child.path && candidate.definition?.linkDuplicateNodes !== true);
         });
+        // A Gantt-first open stores only the source badge. Materialize missing
+        // children in Graph after the container exists, without a write-back.
+        const source = this.nodeMap.get(runtimeSourceId);
+        if (definition.linkTypeId && source && candidate.definition?.semantic === "link" && paths
+          && [...paths].some(path => !childSnapshots.some(child => child.path === path))) {
+          pendingOrdinary.push({ source, definition: candidate.definition });
+          continue;
+        }
         if (candidates.length === 1 && candidate.definition) this.expansionDefinitionIds.set(badgeKey, candidate.definition.definitionId);
         this.expandedByBadge.set(badgeKey, new Set(childSnapshots.map((candidate) => candidate.path)));
         this.expansionNodes.set(badgeKey, new Set(
@@ -5776,7 +5935,8 @@ export class GraphEngine {
       right: containerCenterX + viewportWidth / 2,
       bottom: containerCenterY + viewportHeight / 2,
       ancestry,
-      linkTypes: definition.linkTypes ?? [],
+      lensView: definition.lensView, scopedLens: definition.scopedLens,
+      linkTypes: [...new Set([...(definition.linkTypes ?? []), ...inherited])],
       visibleLinkTypes: Array.from(new Set(
         (definition.visibleLinkTypes ?? [])
           .map((type) => this.normalizeLinkType(type).toLowerCase())
@@ -5791,8 +5951,8 @@ export class GraphEngine {
       anchorVelocityY: 0,
       collisionPressureX: 0,
       collisionPressureY: 0,
-      lensWidth: this.getGraphLensWidth(originNode),
-      lensHeight: this.getGraphLensHeight(originNode),
+      lensWidth: definition.lensView === "gantt" ? 600 : this.getGraphLensWidth(originNode),
+      lensHeight: definition.lensView === "gantt" ? 350 : this.getGraphLensHeight(originNode),
       lensOffsetX: Math.max(80, this.getEffectiveNodeRadius(originNode) * 4),
       lensOffsetY: -Math.max(18, this.getEffectiveNodeRadius(originNode) * 0.9)
     };
@@ -5800,6 +5960,7 @@ export class GraphEngine {
       this.applyLensStateToContainer(containerState, definition.lens);
     }
     this.embeddedGraphContainers.set(key, containerState);
+    for (const item of pendingOrdinary) this.toggleEmbeddedNodeExpansion(item.source, item.definition, false);
     this.nodeConnectionCountsDirty = true;
     this.addEmbeddedVisibleLinkTypeEdges(key);
     this.badgesDirty = true;
@@ -5835,10 +5996,40 @@ export class GraphEngine {
             || !this.nodeMap.has(nestedOriginId)) return;
           containerState.pendingEmbeddedGraphs = containerState.pendingEmbeddedGraphs?.filter((entry) => entry !== nested);
           if (nestedDefinition) this.expandEmbeddedGraph(nestedOriginId, restoreEmbeddedGraphDefinition(nestedDefinition, nested));
-        })().catch((error) => console.error("[GraphEngine] Failed to restore a nested graph:", error));
+        })().catch((error) => console.error("[GraphEngine] Failed to restore a nested graph:"));
       }, 0);
     }
     this.graphTabTopologyChanged();
+    return true;
+  }
+
+  // Apply a child-only delta in place. Recreating the outer container would
+  // discard unsaved positions and focus in the rest of the subtree.
+  reconcileLensChildren(origin: string, before: O3GraphEmbeddedGraphState, after: O3GraphEmbeddedGraphState): boolean {
+    const key = this.embeddedGraphKey(origin, before.graphPath);
+    const container = this.embeddedGraphContainers.get(key);
+    if (!container?.linkTypeId || container.linkTypeId !== before.linkTypeId
+      || JSON.stringify({ ...before, embeddedGraphs: undefined }) !== JSON.stringify({ ...after, embeddedGraphs: undefined })) return false;
+    const old = before.embeddedGraphs ?? [], next = after.embeddedGraphs ?? [];
+    const identity = (e: O3GraphEmbeddedGraphState) => JSON.stringify([e.originNodeId, e.graphPath, e.linkTypeId]);
+    const prior = new Map(old.map(e => [identity(e), e]));
+    const desired = new Map(next.map(e => [identity(e), e]));
+    if (prior.size !== old.length || desired.size !== next.length) return true;
+    for (const id of new Set([...prior.keys(), ...desired.keys()])) {
+      const previous = prior.get(id), entry = desired.get(id);
+      if (JSON.stringify(previous) === JSON.stringify(entry)) continue;
+      const child = entry ?? previous;
+      if (!child?.linkTypeId || child.graphPath !== this.lensRuntimeGraphPath(child.linkTypeId)) return false;
+      const runtime = this.embeddedRuntimeNodeId(key, child.originNodeId);
+      if (!container.memberIds.has(runtime)) continue;
+      if (previous && entry && this.reconcileLensChildren(runtime, previous, entry)) continue;
+      if (previous) this.collapseEmbeddedGraph(runtime, child.graphPath, { preserveFocus: !!entry });
+      if (!entry) continue;
+      const node = this.nodeMap.get(runtime);
+      const ancestry = [...(node?.embeddedAncestry ?? []), container.persistenceOwnerPath];
+      const definition = this.getLensEmbeddedGraphDefinition(runtime, child.linkTypeId, ancestry);
+      if (definition) this.expandEmbeddedGraph(runtime, restoreEmbeddedGraphDefinition(definition, entry));
+    }
     return true;
   }
 
@@ -5917,6 +6108,7 @@ export class GraphEngine {
   }
 
   getEmbeddedGraphPersistenceSnapshot(instanceIdRaw: string): {
+    originSourcePath: string;
     ownerGraphPath?: string;
     originNodeId: string;
     graphPath: string;
@@ -5930,6 +6122,7 @@ export class GraphEngine {
     const context = this.getEmbeddedGraphPersistenceContext(container);
     return {
       ...context,
+      originSourcePath: container.originSourcePath,
       ownerGraphPath: container.persistenceOwnerPath,
       graphPath: container.graphPath,
       snapshots: this.getEmbeddedGraphSnapshotsForContainer(container)
@@ -6202,13 +6395,7 @@ export class GraphEngine {
     const normalizedType = this.normalizeLinkType(String(linkType ?? ""));
     const fileConfig = normalizedType ? this.activeLinkTypePhysicsByProperty.get(normalizedType) : undefined;
     const config = normalizedType ? this.getLinkTypePhysicsConfig(normalizedType) : {};
-    return this.clamp(
-      Number.isFinite(fileConfig?.preferredDistance)
-        ? Number(fileConfig?.preferredDistance)
-        : (Number.isFinite(config.preferredDistance) ? Number(config.preferredDistance) : this.linkDistance),
-      20,
-      800
-    );
+    return fileConfig?.preferredDistance ?? this.clamp(config.preferredDistance ?? this.linkDistance, 20, 800);
   }
 
   private getExpandedChildInitialPosition(
@@ -6552,7 +6739,7 @@ export class GraphEngine {
     file: TFile,
     options: {
       anchorNode?: GraphNode | null;
-      expandedVia?: GraphNode["expandedVia"] extends Array<infer T> ? T : never;
+      expandedVia?: GraphNodeExpansionRef;
     } = {}
   ): GraphNode {
     const existing = this.nodeMap.get(file.path);
@@ -6569,15 +6756,16 @@ export class GraphEngine {
       } else {
         existing.depth = 0;
       }
-      if (options.expandedVia) {
+      const { expandedVia } = options;
+      if (expandedVia) {
         const refs = existing.expandedVia ?? [];
         const hasRef = refs.some(ref =>
-          ref.origin === options.expandedVia!.origin
-          && ref.linkType === options.expandedVia!.linkType
-          && ref.type === options.expandedVia!.type
+          ref.origin === expandedVia.origin
+          && ref.linkType === expandedVia.linkType
+          && ref.type === expandedVia.type
         );
         if (!hasRef) {
-          existing.expandedVia = [...refs, options.expandedVia];
+          existing.expandedVia = [...refs, expandedVia];
         } else if (!existing.expandedVia) {
           existing.expandedVia = refs;
         }
@@ -6615,7 +6803,7 @@ export class GraphEngine {
     target: GraphLinkTarget,
     options: {
       anchorNode?: GraphNode | null;
-      expandedVia?: GraphNode["expandedVia"] extends Array<infer T> ? T : never;
+      expandedVia?: GraphNodeExpansionRef;
     } = {}
   ): GraphNode {
     if (target.file instanceof TFile) {
@@ -6628,7 +6816,7 @@ export class GraphEngine {
     target: GraphLinkTarget,
     options: {
       anchorNode?: GraphNode | null;
-      expandedVia?: GraphNode["expandedVia"] extends Array<infer T> ? T : never;
+      expandedVia?: GraphNodeExpansionRef;
     } = {}
   ): GraphNode {
     const path = String(target.path ?? "").trim();
@@ -6649,15 +6837,16 @@ export class GraphEngine {
       existing.depth = Number.isFinite(existing.depth)
         ? Math.min(existing.depth, parentDepth + 1)
         : parentDepth + 1;
-      if (options.expandedVia) {
+      const { expandedVia } = options;
+      if (expandedVia) {
         const refs = existing.expandedVia ?? [];
         const hasRef = refs.some(ref =>
-          ref.origin === options.expandedVia!.origin
-          && ref.linkType === options.expandedVia!.linkType
-          && ref.type === options.expandedVia!.type
+          ref.origin === expandedVia.origin
+          && ref.linkType === expandedVia.linkType
+          && ref.type === expandedVia.type
         );
         if (!hasRef) {
-          existing.expandedVia = [...refs, options.expandedVia];
+          existing.expandedVia = [...refs, expandedVia];
         } else if (!existing.expandedVia) {
           existing.expandedVia = refs;
         }
@@ -6696,7 +6885,7 @@ export class GraphEngine {
     nodeId: string,
     options: {
       anchorNode?: GraphNode | null;
-      expandedVia?: GraphNode["expandedVia"] extends Array<infer T> ? T : never;
+      expandedVia?: GraphNodeExpansionRef;
     } = {}
   ): GraphNode {
     const normalizedNodeId = String(nodeId ?? "").trim();
@@ -6719,15 +6908,16 @@ export class GraphEngine {
       existing.depth = Number.isFinite(existing.depth)
         ? Math.min(existing.depth, parentDepth + 1)
         : parentDepth + 1;
-      if (options.expandedVia) {
+      const { expandedVia } = options;
+      if (expandedVia) {
         const refs = existing.expandedVia ?? [];
         const hasRef = refs.some(ref =>
-          ref.origin === options.expandedVia!.origin
-          && ref.linkType === options.expandedVia!.linkType
-          && ref.type === options.expandedVia!.type
+          ref.origin === expandedVia.origin
+          && ref.linkType === expandedVia.linkType
+          && ref.type === expandedVia.type
         );
         if (!hasRef) {
-          existing.expandedVia = [...refs, options.expandedVia];
+          existing.expandedVia = [...refs, expandedVia];
         } else if (!existing.expandedVia) {
           existing.expandedVia = refs;
         }
@@ -6765,7 +6955,7 @@ export class GraphEngine {
     nodeId: string,
     options: {
       anchorNode?: GraphNode | null;
-      expandedVia?: GraphNode["expandedVia"] extends Array<infer T> ? T : never;
+      expandedVia?: GraphNodeExpansionRef;
     } = {}
   ): GraphNode {
     if (target.file instanceof TFile) {
@@ -6796,15 +6986,16 @@ export class GraphEngine {
       existing.depth = Number.isFinite(existing.depth)
         ? Math.min(existing.depth, parentDepth + 1)
         : parentDepth + 1;
-      if (options.expandedVia) {
+      const { expandedVia } = options;
+      if (expandedVia) {
         const refs = existing.expandedVia ?? [];
         const hasRef = refs.some(ref =>
-          ref.origin === options.expandedVia!.origin
-          && ref.linkType === options.expandedVia!.linkType
-          && ref.type === options.expandedVia!.type
+          ref.origin === expandedVia.origin
+          && ref.linkType === expandedVia.linkType
+          && ref.type === expandedVia.type
         );
         if (!hasRef) {
-          existing.expandedVia = [...refs, options.expandedVia];
+          existing.expandedVia = [...refs, expandedVia];
         } else if (!existing.expandedVia) {
           existing.expandedVia = refs;
         }
@@ -7050,7 +7241,33 @@ export class GraphEngine {
     }
   }
 
+  setProjectSourceLinks(render?: (panel: HTMLElement) => void, openGraph?: () => void): void {
+    if (this.destroyed || !this.settingsPanel) return;
+    this.projectSourceLinks = render;
+    this.openProjectGraph = openGraph;
+    this.menuOpen = false;
+    this.settingsOpen = false;
+    this.syncPanelVisibility();
+    if (render) {
+      this.menuPanelResizeObserver?.disconnect();
+      this.menuButton.remove();
+      this.menuPanel.remove();
+      this.menuList.empty();
+    } else {
+      this.settingsButton.before(this.menuButton);
+      this.settingsPanel.before(this.menuPanel);
+      this.menuPanelResizeObserver?.observe(this.menuPanel);
+      this.updateMenuCounter();
+    }
+    this.buildSettingsMenu();
+  }
+
   refreshLinkTypeMenu(): void {
+    if (this.projectSourceLinks && this.sourceLinksHost) {
+      this.sourceLinksHost.empty();
+      this.projectSourceLinks(this.sourceLinksHost);
+      return;
+    }
     if (!this.menuOpen) return;
     this.renderLinkTypeMenu();
   }
@@ -7065,6 +7282,34 @@ export class GraphEngine {
     setStyle(title, "marginBottom", "10px");
     this.settingsPanel.appendChild(title);
 
+    this.sourceLinksHost = undefined;
+    setStyle(this.settingsPanel, "maxHeight", this.projectSourceLinks ? "75vh" : "");
+    setStyle(this.settingsPanel, "overflowY", this.projectSourceLinks ? "auto" : "");
+    if (this.projectSourceLinks) {
+      this.sourceLinksHost = this.settingsPanel.createDiv();
+      this.projectSourceLinks(this.sourceLinksHost);
+    }
+    if (this.openProjectGraph) {
+      const button = this.settingsPanel.createEl("button", { text: "Graph settings…" });
+      button.onclick = () => {
+        this.settingsOpen = false;
+        this.syncPanelVisibility();
+        this.openProjectGraph?.();
+      };
+    } else this.appendSimulationControls();
+
+    this.appendToggleSetting({
+      label: "Hide nodes without selected link types",
+      value: this.hideNodesWithoutSelectedLinkTypes,
+      onChange: (enabled) => {
+        this.hideNodesWithoutSelectedLinkTypes = enabled;
+        this.menuOptions.onHideNodesWithoutSelectedLinkTypesChange?.(enabled);
+        this.rebuildEdges(this.lastFiles, this.lastLinkTypeSourceFiles);
+      }
+    });
+  }
+
+  private appendSimulationControls() {
     this.appendLayoutSetting();
 
     this.appendSliderSetting({
@@ -7178,18 +7423,6 @@ export class GraphEngine {
         void this.menuOptions.onBadgeFarViewThresholdChange?.(this.badgeFarViewThreshold);
       }
     });
-
-    this.appendToggleSetting({
-      label: "Hide nodes without selected link types",
-      value: this.hideNodesWithoutSelectedLinkTypes,
-      onChange: (enabled) => {
-        this.hideNodesWithoutSelectedLinkTypes = enabled;
-        this.menuOptions.onHideNodesWithoutSelectedLinkTypesChange?.(enabled);
-        this.rebuildEdges(this.lastFiles, this.lastLinkTypeSourceFiles);
-      }
-    });
-
-    this.appendGroupingSettings();
   }
 
   private appendLayoutSetting() {
@@ -7309,181 +7542,6 @@ export class GraphEngine {
     this.settingsPanel.appendChild(wrapper);
   }
 
-  private appendGroupingSettings(): void {
-    const section = this.createElement("details");
-    section.open = false;
-    setStyle(section, "marginTop", "12px");
-    setStyle(section, "paddingTop", "8px");
-    setStyle(section, "borderTop", "1px solid var(--background-modifier-border)");
-
-    const summary = this.createElement("summary");
-    summary.textContent = "Grouping";
-    setStyle(summary, "cursor", "pointer");
-    setStyle(summary, "fontWeight", "600");
-    setStyle(summary, "fontSize", "12px");
-    section.appendChild(summary);
-
-    const body = this.createElement("div");
-    setStyle(body, "display", "grid");
-    setStyle(body, "gap", "8px");
-    setStyle(body, "marginTop", "8px");
-    section.appendChild(body);
-
-    const addRow = this.createElement("div");
-    setStyle(addRow, "display", "flex");
-    setStyle(addRow, "justifyContent", "flex-start");
-
-    const addBtn = this.createElement("button");
-    addBtn.type = "button";
-    addBtn.textContent = "+ Add Rule";
-    setStyle(addBtn, "fontSize", "11px");
-    addBtn.addEventListener("click", () => {
-      const defaultProperty = this.groupingPropertyOptions[0] ?? "";
-      this.groupingRules = [
-        ...this.groupingRules,
-        {
-          property: defaultProperty,
-          operator: "equals",
-          value: "",
-          color: "#4caf50"
-        }
-      ];
-      this.emitGroupingRules();
-      this.updateNodeColors();
-      this.buildSettingsMenu();
-    });
-    addRow.appendChild(addBtn);
-    body.appendChild(addRow);
-
-    if (this.groupingRules.length === 0) {
-      const empty = this.createElement("div");
-      empty.textContent = "No grouping rules";
-      setStyle(empty, "fontSize", "11px");
-      setStyle(empty, "opacity", "0.7");
-      body.appendChild(empty);
-    }
-
-    this.groupingRules.forEach((rule, index) => {
-      const ruleBox = this.createElement("div");
-      setStyle(ruleBox, "display", "grid");
-      setStyle(ruleBox, "gap", "6px");
-      setStyle(ruleBox, "padding", "8px");
-      setStyle(ruleBox, "border", "1px solid var(--background-modifier-border)");
-      setStyle(ruleBox, "borderRadius", "6px");
-
-      const field = (labelText: string) => {
-        const wrap = this.createElement("label");
-        setStyle(wrap, "display", "grid");
-        setStyle(wrap, "gap", "2px");
-        setStyle(wrap, "fontSize", "11px");
-        const label = this.createElement("span");
-        label.textContent = labelText;
-        setStyle(label, "opacity", "0.8");
-        wrap.appendChild(label);
-        ruleBox.appendChild(wrap);
-        return wrap;
-      };
-
-      const propertyField = field("Property");
-      const propertySelect = this.createElement("select");
-      setStyle(propertySelect, "fontSize", "11px");
-      setStyle(propertySelect, "padding", "2px 4px");
-      const propertyOptions = this.normalizeGroupingPropertyOptions([
-        ...this.groupingPropertyOptions,
-        rule.property
-      ]);
-      if (propertyOptions.length === 0) {
-        const opt = this.createElement("option");
-        opt.value = "";
-        opt.textContent = "(No properties)";
-        propertySelect.appendChild(opt);
-      } else {
-        for (const property of propertyOptions) {
-          const opt = this.createElement("option");
-          opt.value = property;
-          opt.textContent = property;
-          propertySelect.appendChild(opt);
-        }
-      }
-      propertySelect.value = rule.property;
-      propertySelect.addEventListener("change", () => {
-        this.groupingRules[index] = { ...this.groupingRules[index], property: propertySelect.value };
-        this.emitGroupingRules();
-        this.updateNodeColors();
-      });
-      propertyField.appendChild(propertySelect);
-
-      const conditionField = field("Condition");
-      const conditionSelect = this.createElement("select");
-      setStyle(conditionSelect, "fontSize", "11px");
-      setStyle(conditionSelect, "padding", "2px 4px");
-      for (const optionValue of ["equals", "contains", "exists"] as const) {
-        const opt = this.createElement("option");
-        opt.value = optionValue;
-        opt.textContent = optionValue;
-        conditionSelect.appendChild(opt);
-      }
-      conditionSelect.value = rule.operator;
-      conditionSelect.addEventListener("change", () => {
-        const operator = (conditionSelect.value === "contains" || conditionSelect.value === "exists")
-          ? conditionSelect.value
-          : "equals";
-        this.groupingRules[index] = {
-          ...this.groupingRules[index],
-          operator,
-          ...(operator === "exists" ? {} : { value: this.groupingRules[index]?.value ?? "" })
-        };
-        this.emitGroupingRules();
-        this.updateNodeColors();
-        this.buildSettingsMenu();
-      });
-      conditionField.appendChild(conditionSelect);
-
-      if (rule.operator !== "exists") {
-        const valueField = field("Value");
-        const valueInput = this.createElement("input");
-        valueInput.type = "text";
-        valueInput.value = rule.value ?? "";
-        setStyle(valueInput, "fontSize", "11px");
-        setStyle(valueInput, "padding", "2px 4px");
-        valueInput.addEventListener("input", () => {
-          this.groupingRules[index] = { ...this.groupingRules[index], value: valueInput.value };
-          this.emitGroupingRules();
-          this.updateNodeColors();
-        });
-        valueField.appendChild(valueInput);
-      }
-
-      const colorField = field("Color");
-      const colorInput = this.createElement("input");
-      colorInput.type = "color";
-      colorInput.value = /^#[0-9a-fA-F]{6}$/.test(rule.color) ? rule.color : "#4caf50";
-      colorInput.addEventListener("input", () => {
-        this.groupingRules[index] = { ...this.groupingRules[index], color: colorInput.value };
-        this.emitGroupingRules();
-        this.updateNodeColors();
-      });
-      colorField.appendChild(colorInput);
-
-      const deleteBtn = this.createElement("button");
-      deleteBtn.type = "button";
-      deleteBtn.textContent = "Delete Rule";
-      setStyle(deleteBtn, "fontSize", "11px");
-      setStyle(deleteBtn, "justifySelf", "start");
-      deleteBtn.addEventListener("click", () => {
-        this.groupingRules = this.groupingRules.filter((_, i) => i !== index);
-        this.emitGroupingRules();
-        this.updateNodeColors();
-        this.buildSettingsMenu();
-      });
-      ruleBox.appendChild(deleteBtn);
-
-      body.appendChild(ruleBox);
-    });
-
-    this.settingsPanel.appendChild(section);
-  }
-
   private emitSettings(options?: { restartSimulation?: boolean }) {
     if (options?.restartSimulation !== false) {
       this.startSimulation();
@@ -7574,16 +7632,13 @@ export class GraphEngine {
   }
 
   private simulate(): number {
-    if (this.simulationFrozenByHotkey) {
-      return 0;
-    }
-
     const activelyDraggedNode = this.isDraggingNode ? this.draggedNode : null;
     if (activelyDraggedNode) {
       const world = this.clientToWorld(this.dragPointerClient.x, this.dragPointerClient.y);
       this.updateDraggedNodePositions(world.x, world.y);
     }
 
+    if (this.simulationFrozenByHotkey) return 0;
     if (this.activeLayoutId === FORCE_GRAPH_LAYOUT_ID) {
       return this.simulateForceLayout(activelyDraggedNode);
     }
@@ -7592,10 +7647,15 @@ export class GraphEngine {
     return this.simulateForceLayout(activelyDraggedNode);
   }
 
+  private snapDirectionCenter(low: number, high: number, step: number): number {
+    const center = low / 2 + high / 2;
+    return step && Number.isFinite(center / step) ? Math.round(center / step) * step : center;
+  }
+
   private computeDirectionLockedTargets(): void {
     const previousTargets = new Map<string, { x: number; y: number }>(this.directionLockedNodeTargets);
     this.directionLockedNodeTargets.clear();
-    if (this.activeLinkTypeDirectionByProperty.size === 0 || this.edges.length === 0) {
+    if (this.edges.length === 0) {
       return;
     }
 
@@ -7684,8 +7744,7 @@ export class GraphEngine {
 
         const first = incoming[0];
         const config = first.config;
-        const cx = Math.max(1, Number.isFinite(config.cx) ? Number(config.cx) : 120);
-        const cy = Math.max(1, Number.isFinite(config.cy) ? Number(config.cy) : 120);
+        const { cx, cy } = config;
         const parentNodes = incoming
           .map((entry) => workingTargets.get(entry.parentId))
           .filter((node): node is { x: number; y: number } => Boolean(node));
@@ -7725,38 +7784,38 @@ export class GraphEngine {
             x = Math.max(...xs.map((px) => px + cx));
             const minY = Math.min(...ys);
             const maxY = Math.max(...ys);
-            y = Math.round((((minY + maxY) / 2) / cy)) * cy;
+            y = this.snapDirectionCenter(minY, maxY, cy);
           } else if (config.direction === "left") {
             x = Math.min(...xs.map((px) => px - cx));
             const minY = Math.min(...ys);
             const maxY = Math.max(...ys);
-            y = Math.round((((minY + maxY) / 2) / cy)) * cy;
+            y = this.snapDirectionCenter(minY, maxY, cy);
           } else if (config.direction === "down") {
             y = Math.max(...ys.map((py) => py + cy));
             const minX = Math.min(...xs);
             const maxX = Math.max(...xs);
-            x = Math.round((((minX + maxX) / 2) / cx)) * cx;
+            x = this.snapDirectionCenter(minX, maxX, cx);
           } else {
             y = Math.min(...ys.map((py) => py - cy));
             const minX = Math.min(...xs);
             const maxX = Math.max(...xs);
-            x = Math.round((((minX + maxX) / 2) / cx)) * cx;
+            x = this.snapDirectionCenter(minX, maxX, cx);
           }
         }
 
         let key = this.positionKey(x, y);
-        if (config.direction === "right" || config.direction === "left") {
-          while (occupied.has(key)) {
-            y += cy;
-            key = this.positionKey(x, y);
-          }
-        } else {
-          while (occupied.has(key)) {
-            x += cx;
-            key = this.positionKey(x, y);
-          }
+        const horizontal = config.direction === "right" || config.direction === "left";
+        while (occupied.has(key)) {
+          const nextX = horizontal ? x : x + cx;
+          const nextY = horizontal ? y + cy : y;
+          const next = this.positionKey(nextX, nextY);
+          // Zero or sub-resolution spacing cannot advance the occupied slot.
+          if (next === key || !Number.isFinite(nextX) || !Number.isFinite(nextY)) break;
+          x = nextX;
+          y = nextY;
+          key = next;
         }
-
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         occupied.add(key);
         workingTargets.set(childId, { x, y });
         pending.delete(childId);
@@ -7774,6 +7833,11 @@ export class GraphEngine {
     this.directionLockedNodeTargets = workingTargets;
   }
 
+  private springForce(gap: number, physics: { preferredDistance: number; strength: number }): number {
+    if (!physics.strength || !Number.isFinite(gap)) return 0;
+    return this.clamp(physics.strength * (gap - physics.preferredDistance), -5, 5);
+  }
+
   private simulateForceLayout(activelyDraggedNode: GraphNode | null): number {
     this.syncParentContainers();
     this.syncEmbeddedGraphContainers();
@@ -7782,7 +7846,7 @@ export class GraphEngine {
       this.directionLayoutDirty = false;
     }
     const isDirectionLocked = (node: GraphNode): boolean => this.directionLockedNodeTargets.has(node.id);
-    const isAltDragFrozen = (node: GraphNode): boolean => this.altDragFrozenNodeIds.has(node.id);
+    const isMarqueeFrozen = (node: GraphNode): boolean => this.marqueeFrozenNodeIds.has(node.id);
     const isTopologyUpdateFrozen = (node: GraphNode): boolean => this.topologyUpdateFrozenNodeIds.has(node.id);
     const ownsOpenLens = (node: GraphNode): boolean => this.embeddedGraphContainersHasOrigin(node.id);
     const isActivelyDragged = (node: GraphNode): boolean =>
@@ -7818,11 +7882,11 @@ export class GraphEngine {
         const n1Dragged = isActivelyDragged(n1);
         const n2Dragged = isActivelyDragged(n2);
 
-        if (!n1Dragged && !isDraggedLensDescendant(n1) && !ownsOpenLens(n1) && !isDirectionLocked(n1) && !isAltDragFrozen(n1) && !isTopologyUpdateFrozen(n1)) {
+        if (!n1Dragged && !isDraggedLensDescendant(n1) && !ownsOpenLens(n1) && !isDirectionLocked(n1) && !isMarqueeFrozen(n1) && !isTopologyUpdateFrozen(n1)) {
           n1.vx -= fx;
           n1.vy -= fy;
         }
-        if (!n2Dragged && !isDraggedLensDescendant(n2) && !ownsOpenLens(n2) && !isDirectionLocked(n2) && !isAltDragFrozen(n2) && !isTopologyUpdateFrozen(n2)) {
+        if (!n2Dragged && !isDraggedLensDescendant(n2) && !ownsOpenLens(n2) && !isDirectionLocked(n2) && !isMarqueeFrozen(n2) && !isTopologyUpdateFrozen(n2)) {
           n2.vx += fx;
           n2.vy += fy;
         }
@@ -7832,7 +7896,7 @@ export class GraphEngine {
     this.applyContainerRepulsion(
       isActivelyDragged,
       isDirectionLocked,
-      isAltDragFrozen,
+      isMarqueeFrozen,
       isTopologyUpdateFrozen,
       isDraggedLensDescendant
     );
@@ -7849,17 +7913,16 @@ export class GraphEngine {
 
       const geometry = this.getPhysicsEdgeBoundaryGeometry(n1, n2);
       const edgePhysics = this.getEdgePhysics(e);
-      const diff = geometry.gap - edgePhysics.preferredDistance;
-      const force = this.clamp(edgePhysics.strength * diff, -5, 5);
+      const force = this.springForce(geometry.gap, edgePhysics);
 
       const fx = geometry.directionX * force;
       const fy = geometry.directionY * force;
 
-      if (!isActivelyDragged(n1) && !isDraggedLensDescendant(n1) && !ownsOpenLens(n1) && !isDirectionLocked(n1) && !isAltDragFrozen(n1) && !isTopologyUpdateFrozen(n1)) {
+      if (!isActivelyDragged(n1) && !isDraggedLensDescendant(n1) && !ownsOpenLens(n1) && !isDirectionLocked(n1) && !isMarqueeFrozen(n1) && !isTopologyUpdateFrozen(n1)) {
         n1.vx += fx;
         n1.vy += fy;
       }
-      if (!isActivelyDragged(n2) && !isDraggedLensDescendant(n2) && !ownsOpenLens(n2) && !isDirectionLocked(n2) && !isAltDragFrozen(n2) && !isTopologyUpdateFrozen(n2)) {
+      if (!isActivelyDragged(n2) && !isDraggedLensDescendant(n2) && !ownsOpenLens(n2) && !isDirectionLocked(n2) && !isMarqueeFrozen(n2) && !isTopologyUpdateFrozen(n2)) {
         n2.vx -= fx;
         n2.vy -= fy;
       }
@@ -7892,7 +7955,7 @@ export class GraphEngine {
         }
         continue;
       }
-      if (isAltDragFrozen(n)) {
+      if (isMarqueeFrozen(n)) {
         n.vx = 0;
         n.vy = 0;
         continue;
@@ -7938,7 +8001,7 @@ export class GraphEngine {
   private applyContainerRepulsion(
     isActivelyDragged: (node: GraphNode) => boolean,
     isDirectionLocked: (node: GraphNode) => boolean,
-    isAltDragFrozen: (node: GraphNode) => boolean,
+    isMarqueeFrozen: (node: GraphNode) => boolean,
     isTopologyUpdateFrozen: (node: GraphNode) => boolean,
     isDraggedLensDescendant: (node: GraphNode) => boolean = () => false
   ): void {
@@ -7957,7 +8020,7 @@ export class GraphEngine {
           || (origin && this.nodesAreSeparatedByContainerBoundary(origin, node))
           || isActivelyDragged(node)
           || isDirectionLocked(node)
-          || isAltDragFrozen(node)
+          || isMarqueeFrozen(node)
           || isTopologyUpdateFrozen(node)
           || isDraggedLensDescendant(node)
           || node.isLocked
@@ -8000,7 +8063,7 @@ export class GraphEngine {
           && !isActivelyDragged(origin)
           && !this.embeddedGraphContainersHasOrigin(origin.id)
           && !isDirectionLocked(origin)
-          && !isAltDragFrozen(origin)
+          && !isMarqueeFrozen(origin)
           && !isTopologyUpdateFrozen(origin)
           && !isDraggedLensDescendant(origin)
           && !origin.isLocked
@@ -8606,7 +8669,7 @@ export class GraphEngine {
     while (current && !seen.has(current.key)) {
       seen.add(current.key);
       chain.unshift(current);
-      const parentKey = this.nodeMap.get(current.origin)?.embeddedInstanceId;
+      const parentKey: string | undefined = this.nodeMap.get(current.origin)?.embeddedInstanceId;
       current = parentKey ? this.embeddedGraphContainers.get(parentKey) : undefined;
     }
     return chain;
@@ -8767,12 +8830,12 @@ export class GraphEngine {
       this.setGraphCursor("move");
       return;
     }
-    if (this.isAltPressed) {
-      this.setGraphCursor("crosshair");
-      return;
-    }
     if (this.findActualNodeAtScreenPosition(clientX, clientY)) {
       this.setGraphCursor("pointer");
+      return;
+    }
+    if (this.isAltPressed) {
+      this.setGraphCursor("crosshair");
       return;
     }
     if (this.findEmbeddedContainerAtScreenPosition(clientX, clientY)) {
@@ -8921,7 +8984,8 @@ export class GraphEngine {
       this.getEmbeddedGraphLensStateForContainer(container),
       context.parentChain,
       container.linkTypeId,
-      container.key
+      container.key,
+      true
     );
   }
 
@@ -8929,6 +8993,7 @@ export class GraphEngine {
     const origin = this.nodeMap.get(container.origin);
     if (container.lensMaximized) {
       container.lensMaximized = false;
+      const radius = origin ? this.getEffectiveNodeRadius(origin) : this.nodeRadius;
       container.lensWidth = Number.isFinite(container.lensRestoreWidth)
         ? Math.max(this.getMinimumContainerViewportSize(), Number(container.lensRestoreWidth))
         : this.getGraphLensWidth(origin);
@@ -8937,10 +9002,10 @@ export class GraphEngine {
         : this.getGraphLensHeight(origin);
       container.lensOffsetX = Number.isFinite(container.lensRestoreOffsetX)
         ? Number(container.lensRestoreOffsetX)
-        : Math.max(80, this.getEffectiveNodeRadius(origin) * 4);
+        : Math.max(80, radius * 4);
       container.lensOffsetY = Number.isFinite(container.lensRestoreOffsetY)
         ? Number(container.lensRestoreOffsetY)
-        : -Math.max(18, this.getEffectiveNodeRadius(origin) * 0.9);
+        : -Math.max(18, radius * 0.9);
       container.lensUserPositioned = container.lensRestoreUserPositioned === true;
       container.lensMaximized = false;
       container.lensRestoreWidth = undefined;
@@ -9030,30 +9095,7 @@ export class GraphEngine {
         this.clipToEmbeddedContainer(edgeClipContainer);
       }
 
-      const dashedEdge = this.shouldRenderEdgeDashed(e);
-      if (dashedEdge || e.relationship === "parent") {
-        this.ctx.save();
-        this.ctx.strokeStyle = strokeColor;
-        this.ctx.lineWidth = edgeLineWidth;
-        if (dashedEdge) {
-          this.ctx.setLineDash([5, 5]);
-        }
-      } else {
-        this.ctx.strokeStyle = strokeColor;
-        this.ctx.lineWidth = edgeLineWidth;
-      }
-
-      this.ctx.beginPath();
-      this.ctx.moveTo(sx1, sy1);
-      this.ctx.lineTo(sx2, sy2);
-      this.ctx.stroke();
-
-      if (dashedEdge || e.relationship === "parent") {
-        this.drawEdgeArrow(e, sx1, sy1, sx2, sy2, strokeColor, edgeLineWidth);
-        this.ctx.restore();
-      } else {
-        this.drawEdgeArrow(e, sx1, sy1, sx2, sy2, strokeColor, edgeLineWidth);
-      }
+      this.drawConnection(e, sx1, sy1, sx2, sy2, strokeColor, edgeLineWidth);
       if (edgeClipContainer) {
         this.ctx.restore();
       }
@@ -9274,8 +9316,8 @@ export class GraphEngine {
       const after = this.getEmbeddedContainerRenderTransform(embeddedContainer);
       const afterWorldX = after.targetCenterX + ((rawX - after.sourceCenterX) * after.scale);
       const afterWorldY = after.targetCenterY + ((rawY - after.sourceCenterY) * after.scale);
-      embeddedContainer.viewPanX = (Number.isFinite(embeddedContainer.viewPanX) ? embeddedContainer.viewPanX : 0) + (worldX - afterWorldX);
-      embeddedContainer.viewPanY = (Number.isFinite(embeddedContainer.viewPanY) ? embeddedContainer.viewPanY : 0) + (worldY - afterWorldY);
+      embeddedContainer.viewPanX = (Number.isFinite(embeddedContainer.viewPanX) ? Number(embeddedContainer.viewPanX) : 0) + (worldX - afterWorldX);
+      embeddedContainer.viewPanY = (Number.isFinite(embeddedContainer.viewPanY) ? Number(embeddedContainer.viewPanY) : 0) + (worldY - afterWorldY);
       this.notifyEmbeddedGraphLensChanged(embeddedContainer);
       this.requestRender();
       return;
@@ -9645,7 +9687,20 @@ export class GraphEngine {
     }
   }
 
+  private ganttLenses = new Map<EmbeddedGraphContainerState, ReturnType<typeof renderGraphLensGantt>>();
+
+  refreshGanttLenses() {
+    if (!this.ganttLenses?.size) return;
+    for (const body of this.ganttLenses.values()) body.destroy();
+    this.ganttLenses.clear();
+    this.requestRender();
+  }
+
   private drawGraphLenses(): void {
+    for (const [view, body] of this.ganttLenses) if (this.embeddedGraphContainers.get(view.key) !== view) {
+      body.destroy();
+      this.ganttLenses.delete(view);
+    }
     const containers = this.getGraphLensesTopFirst().reverse();
     for (const container of containers) {
       const bounds = this.getGraphLensBounds(container);
@@ -9669,6 +9724,55 @@ export class GraphEngine {
       this.ctx.setLineDash([]);
 
       const titleBarHeight = this.getGraphLensTitleBarHeight() * this.camera.zoom;
+      if (container.lensView === "gantt" && this.menuOptions.lensSettings) {
+        let body = this.ganttLenses.get(container);
+        if (!body) {
+          const origin = this.app.vault.getAbstractFileByPath(container.originSourcePath);
+          const members = new Map<TFile, GraphNode>();
+          for (const id of container.memberIds) {
+            const node = this.nodeMap.get(id);
+            if (!node || node.embeddedOrigin?.kind === "expansion") continue;
+            const file = this.app.vault.getAbstractFileByPath(node.sourcePath);
+            if (file instanceof TFile) members.set(file, node);
+          }
+          if (origin instanceof TFile) {
+            body = renderGraphLensGantt(this.container, this.app, origin, this.menuOptions.lensSettings(),
+              [...members.keys()], this.menuOptions.projectBadges?.() ?? this.mergeBadgeLinkTypeDefinitions(
+                container.linkTypes, container.visibleLinkTypeDefinitions ?? []), (file, def, type) => {
+                const node = members.get(file);
+                if (!node || this.nodeMap.get(node.id) !== node || !this.ganttLenses.has(container)) return;
+                if (this.menuOptions.projectBadges?.()) {
+                  void this.graphController.executeBadge({ type, badgeId: this.badgeKey(node.id, this.linkTypeBadgeId(def)) });
+                } else if (def.semantic === "lens") void this.toggleLensLinkType(node, def);
+              }, (file, def) => {
+                const node = members.get(file);
+                if (!node || !this.menuOptions.projectBadges?.() || !this.menuOptions.onGraphLinkBadgeDrop) return;
+                const guard = badgeCommands(this.badgeContext(node, def), {});
+                if (!guard.writable) return;
+                return occurrence => {
+                  const peer = [...members.values()].find(n => n.sourcePath === occurrence);
+                  if (!peer || peer === node) return;
+                  const context = this.badgeContext(peer, def);
+                  const source = badgeCommands(context, {});
+                  const current = () => this.ganttLenses.get(container) === body && this.nodeMap.get(node.id) === node
+                    && this.nodeMap.get(peer.id) === peer && guard.current() && source.occurrenceCurrent();
+                  if (!current()) return;
+                  return { id: occurrence, current, commit: () => {
+                    if (current()) void this.applyBadgeSources(node, def, [context.target], current);
+                  } };
+                };
+              });
+            this.ganttLenses.set(container, body);
+          }
+        }
+        if (body) {
+          const host = body.host;
+          host.style.left = x + 3 + "px";
+          host.style.top = y + titleBarHeight + "px";
+          host.style.width = Math.max(0, width - 6) + "px";
+          host.style.height = Math.max(0, height - titleBarHeight - 8) + "px";
+        }
+      }
       this.ctx.beginPath();
       this.roundRectPath(x, y, width, Math.min(height, titleBarHeight), radius);
       this.ctx.fillStyle = colors.titleBar;
@@ -9875,16 +9979,13 @@ export class GraphEngine {
       currentY: point.y
     };
     this.graphController.clearSelection();
-    this.altDragFrozenNodeIds = new Set(this.nodes.map((node) => node.id));
+    this.marqueeFrozenNodeIds = new Set(this.nodes.map((node) => node.id));
     this.badgesDirty = true;
     this.requestRender();
   }
 
   private updateMarqueeSelection(e: MouseEvent): void {
     if (!this.marqueeSelection) return;
-    this.altDragFrozenNodeIds = e.altKey
-      ? new Set(this.nodes.map((node) => node.id))
-      : new Set<string>();
     const point = this.getCanvasPoint(e.clientX, e.clientY);
     this.marqueeSelection.currentX = point.x;
     this.marqueeSelection.currentY = point.y;
@@ -9914,7 +10015,7 @@ export class GraphEngine {
   private endMarqueeSelection(): void {
     if (!this.marqueeSelection) return;
     this.marqueeSelection = null;
-    this.altDragFrozenNodeIds.clear();
+    this.marqueeFrozenNodeIds.clear();
     this.badgesDirty = true;
     this.requestRender();
   }
@@ -10056,6 +10157,8 @@ export class GraphEngine {
     this.clearNodeHoverPreview();
     this.clearTopologyUpdateFreeze();
     this.container.focus();
+    if (this.freezeGraphKey === defaultFreeze)
+      this.simulationFrozenByHotkey = e.altKey && !blockedShortcut(e) && !shortcutPopup(this.container.ownerDocument);
     this.pendingGraphTabSelection = undefined;
     this.onGraphTabInteraction?.();
     this.isAltPressed = e.altKey;
@@ -10134,7 +10237,8 @@ export class GraphEngine {
       return;
     }
 
-    if (e.altKey) {
+    const hit = this.findActualNodeAtScreenPosition(e.clientX, e.clientY);
+    if (e.altKey && !hit) {
       this.isPanning = false;
       this.didPan = true;
       this.beginMarqueeSelection(e);
@@ -10145,7 +10249,7 @@ export class GraphEngine {
     const embeddedContainer = this.findEmbeddedContainerAtScreenPosition(e.clientX, e.clientY);
     if (embeddedContainer) {
       this.focusGraphLens(embeddedContainer);
-      const embeddedClickedNode = this.findActualNodeAtScreenPosition(e.clientX, e.clientY);
+      const embeddedClickedNode = hit;
       if (embeddedClickedNode?.embeddedInstanceId === embeddedContainer.key) {
         this.pressedNode = embeddedClickedNode;
         if (e.shiftKey) {
@@ -10169,8 +10273,8 @@ export class GraphEngine {
         : null;
       this.panningEmbeddedContainer = embeddedContainer;
       this.embeddedPanStart = {
-        x: Number.isFinite(embeddedContainer.viewPanX) ? embeddedContainer.viewPanX : 0,
-        y: Number.isFinite(embeddedContainer.viewPanY) ? embeddedContainer.viewPanY : 0
+        x: Number.isFinite(embeddedContainer.viewPanX) ? Number(embeddedContainer.viewPanX) : 0,
+        y: Number.isFinite(embeddedContainer.viewPanY) ? Number(embeddedContainer.viewPanY) : 0
       };
       this.isPanning = false;
       this.didPan = false;
@@ -10178,7 +10282,7 @@ export class GraphEngine {
       return;
     }
 
-    this.pressedNode = this.findActualNodeAtScreenPosition(e.clientX, e.clientY);
+    this.pressedNode = hit;
     if (this.pressedNode) {
       if (e.shiftKey) {
         this.toggleNodeSelection(this.pressedNode.id);
@@ -10204,7 +10308,6 @@ export class GraphEngine {
   private onMouseMove(e: MouseEvent) {
     this.dragPointerClient = { x: e.clientX, y: e.clientY };
     this.isAltPressed = e.altKey;
-    this.updateAltDragFreeze();
     this.updateGraphLensCursor(e.clientX, e.clientY);
     if (!this.isClientPointInsideContainer(e.clientX, e.clientY)) {
       this.clearNodeHoverPreview();
@@ -10324,7 +10427,6 @@ export class GraphEngine {
         this.badgesDirty = true;
         const world = this.clientToWorld(e.clientX, e.clientY);
         this.updateDraggedNodePositions(world.x, world.y);
-        this.updateAltDragFreeze();
         this.updateDragBadgeRevealTarget(e.clientX, e.clientY);
         this.requestRender();
       }
@@ -10447,7 +10549,7 @@ export class GraphEngine {
     this.isAltPressed = e.altKey;
     this.dragPointerClient = { x: 0, y: 0 };
     if (!this.marqueeSelection) {
-      this.altDragFrozenNodeIds.clear();
+      this.marqueeFrozenNodeIds.clear();
     }
     if (wasPanning && didPan) {
       this.emitViewportChanged({ isFinal: true });
@@ -10569,7 +10671,7 @@ export class GraphEngine {
     this.isPanning = false;
     this.didPan = false;
     this.dragPointerClient = { x: 0, y: 0 };
-    this.altDragFrozenNodeIds.clear();
+    this.marqueeFrozenNodeIds.clear();
     this.isAltPressed = e.altKey;
     this.badgesDirty = true;
     this.requestRender();
@@ -10598,7 +10700,7 @@ export class GraphEngine {
     this.isPanning = false;
     this.didPan = false;
     this.dragPointerClient = { x: 0, y: 0 };
-    this.altDragFrozenNodeIds.clear();
+    this.marqueeFrozenNodeIds.clear();
     this.badgesDirty = true;
     this.requestRender();
   }
@@ -10627,7 +10729,7 @@ export class GraphEngine {
       }
     } catch (error) {
       if (this.debugEnabled) {
-        console.warn("[GraphEngine] Obsidian drag manager failed.", error);
+        console.warn("[GraphEngine] Obsidian drag manager failed.");
       }
     }
   }
@@ -10645,7 +10747,7 @@ export class GraphEngine {
       transfer.setDragImage(image, 0, 0);
     } catch (error) {
       if (this.debugEnabled) {
-        console.warn("[GraphEngine] Failed to set transparent drag image.", error);
+        console.warn("[GraphEngine] Failed to set transparent drag image.");
       }
     }
   }
@@ -10758,22 +10860,6 @@ export class GraphEngine {
     });
   }
 
-  private updateAltDragFreeze(): void {
-    if (!this.isDraggingNode || !this.draggedNode || !this.isAltPressed) {
-      if (this.altDragFrozenNodeIds.size > 0) {
-        this.altDragFrozenNodeIds.clear();
-      }
-      return;
-    }
-
-    const draggedNodeIds = new Set(this.draggedNodeOriginPositions.keys());
-    draggedNodeIds.add(this.draggedNode.id);
-    this.altDragFrozenNodeIds = new Set(
-      this.nodes
-        .map((node) => node.id)
-        .filter((nodeId) => !draggedNodeIds.has(nodeId)),
-    );
-  }
 
   private findBadgeDropTargetAtClientPosition(
     clientX: number,
@@ -10790,13 +10876,14 @@ export class GraphEngine {
     const expansionKey = badgeElement?.dataset.o3ExpansionKey;
     if (!expansionKey) return null;
 
-    const separator = expansionKey.lastIndexOf("::");
-    if (separator <= 0) return null;
-    const nodeId = expansionKey.slice(0, separator);
-    const linkType = this.normalizeLinkType(expansionKey.slice(separator + 2));
-    if (!nodeId || !linkType || nodeId === draggedNodeId) return null;
-
-    return { nodeId, linkType };
+    const retained = this.retainedBadges?.get(expansionKey);
+    if (retained) {
+      const { node, definition, anchor, badgeEl } = retained;
+      if ((badgeElement !== anchor && badgeElement !== badgeEl) || node.id === draggedNodeId
+        || this.nodeMap.get(node.id) !== node || !this.shouldShowNodeBadges(node)) return null;
+      return { nodeId: node.id, linkType: this.linkTypeBadgeId(definition) };
+    }
+    return null;
   }
 
   private findLensBodyDropTargetAtScreenPosition(
@@ -10812,12 +10899,11 @@ export class GraphEngine {
       this.isWorldPointInGraphLensTitleBar(world.x, world.y, bounds)
       || this.isWorldPointInGraphLensButton(world.x, world.y, bounds)
     ) return null;
-    const lens = container.linkTypes.find((linkType) => linkType.semantic === "lens");
-    if (!lens || container.origin === draggedNodeId) return null;
-    return {
-      nodeId: container.origin,
-      linkType: this.linkTypeBadgeId(lens)
-    };
+    const id = container.linkTypeId;
+    if (!id || container.origin === draggedNodeId || container.memberIds.has(draggedNodeId)
+      || this.nodeMap.get(draggedNodeId)?.embeddedInstanceId === container.key) return null;
+    // A scoped viewport lists child definitions. Resolve its defining Lens on the owner.
+    return { nodeId: container.origin, linkType: id, lensBody: container };
   }
 
   private updateDragBadgeRevealTarget(clientX: number, clientY: number): void {
@@ -10875,16 +10961,7 @@ export class GraphEngine {
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    const renderedCenter = this.getRenderedNodeCenter(node);
-    const expandedContainer = this.getExpandedEmbeddedContainerForOrigin(node.id);
-    const useLensFrameAnchor = Boolean(expandedContainer && !node.embeddedInstanceId);
-    const sx = useLensFrameAnchor
-      ? (expandedContainer.right + this.camera.x) * this.camera.zoom
-      : (renderedCenter.x + this.camera.x) * this.camera.zoom;
-    const sy = useLensFrameAnchor
-      ? (expandedContainer.top + this.camera.y) * this.camera.zoom
-      : (renderedCenter.y + this.camera.y) * this.camera.zoom;
-    const radius = Math.max(this.getRenderedNodeRadius(node) * this.camera.zoom, 8);
+    const { sx, sy, radius } = this.badgeNodeGeometry(node);
     if (Math.hypot(x - sx, y - sy) <= Math.max(80, radius + 72)) return true;
 
     if (!this.badgeOverlay) return false;
@@ -10927,6 +11004,89 @@ export class GraphEngine {
     return best;
   }
 
+  private badgeContext(node: GraphNode, definition: O3LinkType): BadgeContext {
+    const target = this.getGraphNodeMutationRef(node) ?? { nodeId: node.id, path: node.sourcePath };
+    const file = (path: string) => {
+      const entry = this.app.vault.getAbstractFileByPath(path);
+      return entry instanceof TFile ? entry : undefined;
+    };
+    return {
+      target, definition, file,
+      fresh: d => new O3LinkType(d.file, this.app.metadataCache.getFileCache(d.file)?.frontmatter,
+        this.menuOptions.linkTypePropertyKeys),
+      lookup: () => {
+        const live = this.nodeMap.get(target.nodeId);
+        if (!live || this.destroyed) return;
+        const anchor = this.resolveFileForGraphNode(live);
+        if (!anchor) return;
+        const ancestors: BadgeOccurrence["ancestors"] = [];
+        let child = live;
+        while (child.embeddedInstanceId) {
+          const instance = child.embeddedInstanceId;
+          const container = this.embeddedGraphContainers.get(instance);
+          if (!container || ancestors.some(a => a.instance === instance)) return;
+          const origin = this.nodeMap.get(container.origin);
+          if (!origin && !container.linkTypeId && !container.origin) {
+            ancestors.push({ instance, path: container.graphPath });
+            break;
+          }
+          if (!origin) return;
+          const lens = this.openingLens(container);
+          if (container.linkTypeId && !lens) return;
+          ancestors.push({ instance, path: origin.sourcePath, definition: lens,
+            properties: [...(child.relationshipProperties ?? [])] });
+          child = origin;
+        }
+        return { anchor, ancestors, owner: this.menuOptions.getMembershipOwnerPath?.(),
+          definitions: this.getPersistableBadgeLinkTypesForNode(live) };
+      }
+    };
+  }
+
+  private startBadgeGesture(node: GraphNode, definition: O3LinkType, event: PointerEvent, el: HTMLElement, click: () => void) {
+    if (!this.menuOptions.onGraphLinkBadgeDrop) return false;
+    const context = this.badgeContext(node, definition);
+    const guard = badgeCommands(context, {});
+    if (!guard.writable) return false;
+    const key = this.badgeKey(node.id, this.linkTypeBadgeId(definition));
+    const live = () => this.retainedBadges.get(key)?.badgeEl === el
+      && this.nodeMap.get(node.id) === node && guard.current();
+    this.cancelBadgeGesture?.();
+    this.cancelBadgeGesture = beginBadgeGesture(event, el, definition.key, e => {
+      const surface = el.ownerDocument.elementFromPoint(e.clientX, e.clientY);
+      if (surface !== this.canvas && surface !== this.badgeOverlay) return;
+      const other = this.findActualNodeAtScreenPosition(e.clientX, e.clientY);
+      if (!other) return;
+      const peer = this.badgeContext(other, definition);
+      if (peer.target.path === context.target.path) return;
+      const { occurrenceCurrent } = badgeCommands(peer, {});
+      const current = () => this.nodeMap.get(other.id) === other && occurrenceCurrent();
+      if (!current() || !live()) return;
+      return {
+        id: other.id, current,
+        commit: () => {
+          if (live() && current()) void this.applyBadgeSources(node, definition, [peer.target],
+            () => this.nodeMap.get(node.id) === node && guard.current() && current());
+        },
+        highlight: () => {
+          const center = this.getRenderedNodeCenter(other);
+          const radius = Math.max(8, this.getRenderedNodeRadius(other) * this.camera.zoom);
+          const mark = this.badgeOverlay.createDiv("ng-badge-node-highlight");
+          setStyle(mark, "left", (center.x + this.camera.x) * this.camera.zoom - radius + "px");
+          setStyle(mark, "top", (center.y + this.camera.y) * this.camera.zoom - radius + "px");
+          setStyle(mark, "width", 2 * radius + "px");
+          setStyle(mark, "height", 2 * radius + "px");
+          return () => mark.remove();
+        }
+      };
+    }, () => { if (live()) click(); }, () => {
+      this.cancelBadgeGesture = undefined;
+      this.badgesDirty = true;
+      this.requestRender();
+    });
+    return true;
+  }
+
   private async applyNodeDropToBadge(
     draggedNode: GraphNode,
     target: BadgeDropTarget,
@@ -10940,33 +11100,45 @@ export class GraphEngine {
       .filter((source) => source.path !== targetRef?.path);
     if (!targetRef || sourceRefs.length === 0) return;
 
+    const body = target.lensBody;
+    if (body) {
+      const id = target.linkType;
+      const lens = resolveBadgeDefinition(this.getPersistableBadgeLinkTypesForNode(targetNode), id);
+      if (lens?.semantic !== "lens" || lens.definitionId !== id) return;
+      const owner = body.persistenceOwnerPath;
+      const sources = sourceRefs.map(ref => this.nodeMap.get(ref.nodeId));
+      const current = () => this.embeddedGraphContainers.get(body.key) === body
+        && body.origin === target.nodeId && body.originSourcePath === targetRef.path
+        && body.persistenceOwnerPath === owner && body.linkTypeId === id
+        && this.nodeMap.get(target.nodeId) === targetNode
+        && sources.every((node, i) => node && this.nodeMap.get(node.id) === node
+          && this.getGraphNodeMutationRef(node)?.path === sourceRefs[i]?.path);
+      await this.applyBadgeSources(targetNode, lens, sourceRefs, current, true);
+      return;
+    }
     const badgeLinkType = target.linkType;
     const definitions = this.getBadgeLinkTypesForNode(targetNode);
-    const resolvedLinkType = definitions.find((candidate) => this.linkTypeBadgeId(candidate) === badgeLinkType)
-      ?? definitions.find((candidate) => this.linkTypeLegacyId(candidate) === badgeLinkType);
-    const propertyKey = resolvedLinkType
-      ? this.normalizeLinkType(String(
-          resolvedLinkType.writeProperty
-          ?? resolvedLinkType.properties?.[0]
-          ?? resolvedLinkType.property
-          ?? ""
-        ))
-      : this.getLinkTypeWriteProperty(badgeLinkType);
-    if (!propertyKey) return;
-    const discoveryDirection = resolvedLinkType?.linkDiscoveryDirection
-      ?? this.activeLinkTypeDiscoveryDirectionByProperty.get(badgeLinkType)
-      ?? "outgoing";
-    const result = await this.menuOptions.onGraphLinkBadgeDrop?.({
-      target: targetRef,
-      sources: sourceRefs,
-      property: propertyKey,
-      discoveryDirection,
-      ...(resolvedLinkType ? {
-        readProperties: resolvedLinkType.properties,
-        semantic: resolvedLinkType.semantic,
-        definitionId: this.linkTypeBadgeId(resolvedLinkType)
-      } : {})
-    });
+    const resolvedLinkType = resolveBadgeDefinition(definitions, badgeLinkType, candidate => this.linkTypeLegacyId(candidate));
+    if (resolvedLinkType) await this.applyBadgeSources(targetNode, resolvedLinkType, sourceRefs);
+  }
+
+  private async applyBadgeSources(targetNode: GraphNode, resolvedLinkType: O3LinkType,
+    sourceRefs: GraphLinkMutationNodeRef[], current?: () => boolean, addOnly = false) {
+    const targetRef = this.getGraphNodeMutationRef(targetNode);
+    const badgeLinkType = resolvedLinkType.definitionId;
+    const drop = this.menuOptions.onGraphLinkBadgeDrop;
+    if (!targetRef || !drop) return;
+    const discoveryDirection = resolvedLinkType.linkDiscoveryDirection;
+    const response: { result?: GraphLinkBadgeDropMutationResult | void } = {};
+    const outcome = await badgeCommands(this.badgeContext(targetNode, resolvedLinkType), {
+      drop: async request => response.result = await drop(request)
+    }).dispatch(addOnly ? "add-lens-member" : "toggle-relationship", sourceRefs, current);
+    const result = response.result;
+    if (outcome !== "handled") {
+      new Notice(addOnly ? "Could not add every Lens member. Check the notes and Lens definition."
+        : "Could not toggle every connection. Check the notes and badge definition.");
+      if (!result) return;
+    }
 
     this.linkResolver.clearIncomingLinkIndex();
     this.registerRecentGraphLinkMutationTargets(
@@ -11000,12 +11172,12 @@ export class GraphEngine {
 
   requestBadgeLinkInput(sourceNodeId: string, linkType: O3LinkType): void {
     void this.openBadgeLinkInput(sourceNodeId, linkType).catch((error) => {
-      console.error("[GraphEngine] Failed to complete badge link input:", error);
+      console.error("[GraphEngine] Failed to complete badge link input:");
       new Notice("Failed to complete graph link input.");
     });
   }
 
-  private async openBadgeLinkInput(sourceNodeId: string, linkType: O3LinkType): Promise<void> {
+  private async openBadgeLinkInput(sourceNodeId: string, linkType: O3LinkType, guard?: () => boolean): Promise<void> {
     const targetNode = this.nodeMap.get(sourceNodeId);
     if (!targetNode) return;
 
@@ -11014,31 +11186,13 @@ export class GraphEngine {
     const badgeLinkType = this.linkTypeLegacyId(linkType);
     const write = this.getBadgeLinkWriteDescriptor(targetRef, linkType);
     const targetContext = targetNode.embeddedInstanceId;
-    const definitionFile = linkType.file;
     const membership = this.getBadgeMembershipContext(targetNode, targetRef.path);
 
     const result = await this.menuOptions.onGraphLinkInputRequested?.({
       target: targetRef,
       write,
       membership,
-      isCurrent: () => {
-        if (!write || this.destroyed) return false;
-        const node = this.nodeMap.get(sourceNodeId);
-        if (!node || node.embeddedInstanceId !== targetContext
-          || this.getGraphNodeMutationRef(node)?.path !== targetRef.path) return false;
-        if (!targetContext && membership.kind === "note"
-          && this.menuOptions.getMembershipOwnerPath?.().trim() !== membership.ownerPath) return false;
-        const current = this.getPersistableBadgeLinkTypesForNode(node).find(
-          (candidate) => this.linkTypeBadgeId(candidate) === write.definitionId
-        );
-        if (!current || !this.matchesBadgeLinkWriteDescriptor(write, current)) return false;
-        if (!(definitionFile instanceof TFile)) return true;
-        if (this.app.vault.getAbstractFileByPath(write.definitionId ?? "") !== definitionFile) return false;
-        const frontmatter = this.app.metadataCache.getFileCache(definitionFile)?.frontmatter;
-        return this.matchesBadgeLinkWriteDescriptor(
-          write, new O3LinkType(definitionFile, frontmatter, this.menuOptions.linkTypePropertyKeys)
-        );
-      }
+      isCurrent: guard ?? badgeCommands(this.badgeContext(targetNode, linkType), {}).current
     });
     if (result?.origin !== "single-note-input" || !result.added.length || this.destroyed || linkType.semantic === "lens") return;
     const current = this.nodeMap.get(sourceNodeId);
@@ -11063,7 +11217,7 @@ export class GraphEngine {
       return { kind: "note", ownerPath: container.graphPath, referencePath, instanceId };
     }
     const origin = this.nodeMap.get(container.origin);
-    const definition = container.linkTypes.find((entry) => entry.definitionId === container.linkTypeId);
+    const definition = this.openingLens(container);
     if (!origin || !definition || definition.semantic !== "lens") {
       return { kind: "unavailable", reason: "The enclosing Lens source or definition is unavailable." };
     }
@@ -11071,30 +11225,17 @@ export class GraphEngine {
       kind: "lens", ownerPath: origin.sourcePath, referencePath, instanceId,
       definitionId: definition.definitionId,
       readProperties: normalizeLensReadProperties(definition.properties ?? definition.property),
-      provenance: [...(node.relationshipProperties ?? [])]
+      provenance: [...(node.relationshipProperties ?? [])],
+      discoveryDirection: definition.linkDiscoveryDirection
     };
   }
 
-  private getBadgeLinkWriteDescriptor(target: GraphLinkMutationNodeRef, linkType: O3LinkType): GraphLinkWriteDescriptor | null {
-    const readProperties = linkType.properties?.filter((property) => typeof property === "string" && property.trim())
-      .map((property) => property.trim()) ?? [];
-    const property = linkType.writeProperty?.trim();
-    if (linkType.isValid === false || !property || !readProperties.includes(property)) return null;
-    return Object.freeze({
-      target: Object.freeze({ ...target }),
-      property,
-      discoveryDirection: linkType.linkDiscoveryDirection,
-      readProperties: Object.freeze(readProperties),
-      semantic: linkType.semantic,
-      definitionId: this.linkTypeBadgeId(linkType)
-    });
+  private getBadgeLinkWriteDescriptor(target: GraphLinkMutationNodeRef, linkType: O3LinkType) {
+    return getBadgeLinkWriteDescriptor(target, linkType, this.linkTypeBadgeId(linkType));
   }
 
-  private matchesBadgeLinkWriteDescriptor(write: GraphLinkWriteDescriptor, linkType: O3LinkType): boolean {
-    const current = this.getBadgeLinkWriteDescriptor(write.target, linkType);
-    return current !== null && current.definitionId === write.definitionId && current.property === write.property
-      && current.discoveryDirection === write.discoveryDirection && current.semantic === write.semantic
-      && JSON.stringify([...(current.readProperties ?? [])].sort()) === JSON.stringify([...(write.readProperties ?? [])].sort());
+  private matchesBadgeLinkWriteDescriptor(write: GraphLinkWriteDescriptor, linkType: O3LinkType) {
+    return matchesBadgeLinkWriteDescriptor(write, linkType, this.linkTypeBadgeId(linkType));
   }
 
   refreshAfterBadgeClipboardBatch(write: GraphLinkWriteDescriptor, result: GraphLinkBadgeDropMutationResult): void {
@@ -11121,9 +11262,16 @@ export class GraphEngine {
     this.refreshBadgeClipboardTarget(write, result);
   }
 
-  refreshAfterEnclosingLensMembership(destination: GraphBadgeMembershipDestination): void {
+  refreshAfterEnclosingLensMembership(
+    destination: GraphBadgeMembershipDestination,
+    changedFilePaths: readonly string[] = []
+  ): void {
     const { ownerPath, lensDefinitionId } = destination;
     if (this.destroyed || !lensDefinitionId) return;
+    for (const path of changedFilePaths) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (file instanceof TFile) this.updateLinkDiscoveryIndexForFile(file);
+    }
     const now = Date.now();
     for (const [path, definitions] of this.pendingBadgeMembershipLensRefreshes) {
       for (const [id, expiresAt] of definitions) if (expiresAt < now) definitions.delete(id);
@@ -11755,10 +11903,14 @@ export class GraphEngine {
     const nextSignature = this.buildActiveLinkTypeSignature(linkTypes);
     const changed = nextSignature !== this.activeLinkTypeSignature;
     this.activeLinkTypeSignature = nextSignature;
+    const previous = changed && this.edges.length
+      ? new Map(this.activeNodeBadgeLinkTypes.map(type => [type.definitionId, type]))
+      : undefined;
 
     // LinkType definitions changed (possibly direction/cx/cy), so invalidate cached directional placements.
     if (changed) {
       this.directionLockedNodeTargets.clear();
+      this.refreshGanttLenses();
     }
     this.activeLinkTypePhysicsByProperty.clear();
     this.activeLinkTypeDirectionByProperty.clear();
@@ -11778,6 +11930,13 @@ export class GraphEngine {
     if (changed) {
       this.directionLayoutDirty = true;
       this.badgesDirty = true;
+      if (previous && this.activeNodeBadgeLinkTypes.some(type => {
+        const old = previous.get(type.definitionId);
+        return old && allowsRelationshipEdges(type) && (
+          old.linkType !== type.linkType || old.linkDirection !== type.linkDirection ||
+          positionFields.some(key => explicitPosition(old, key) !== explicitPosition(type, key))
+        );
+      })) this.reheatSimulation(0.15, "link definition physics");
     }
   }
 
@@ -11802,23 +11961,19 @@ export class GraphEngine {
     if (directionConfig) {
       this.activeLinkTypeDirectionByProperty.set(property, directionConfig);
     } else {
-      const preferredDistance = Number(linkType.linkDistance);
-      const strength = Number(linkType.linkForce);
       this.activeLinkTypePhysicsByProperty.set(property, {
-        ...(Number.isFinite(preferredDistance) ? { preferredDistance } : {}),
-        ...(Number.isFinite(strength) ? { strength } : {})
+        preferredDistance: explicitPosition(linkType, "linkDistance"),
+        strength: explicitPosition(linkType, "linkForce")
       });
     }
   }
 
   private getDefinitionDirectionConfig(linkType: O3LinkType) {
     if (linkType.linkType !== "Direction Based") return undefined;
-    const cx = Number(linkType.linkXAxis);
-    const cy = Number(linkType.linkYAxis);
     return {
       direction: this.normalizeDirectionPlacement(linkType.linkDirection),
-      cx: Number.isFinite(cx) ? Math.abs(cx) || 120 : 120,
-      cy: Number.isFinite(cy) ? Math.abs(cy) || 120 : 120
+      cx: Math.abs(explicitPosition(linkType, "linkXAxis") ?? 120),
+      cy: Math.abs(explicitPosition(linkType, "linkYAxis") ?? 1)
     };
   }
 
@@ -11868,6 +12023,32 @@ export class GraphEngine {
               || child.embeddedOrigin.sourceNodeId !== this.nodeMap.get(parentId)?.embeddedSourceNodeId)) continue;
           removedNodeIds.add(child.id);
           queue.push(child.id);
+        }
+      }
+      // Rebuild ownership from surviving roots. An internal cycle alone cannot
+      // retain a removed subtree, but a second open badge can.
+      const reachable = new Set([...container.memberIds].filter(id => {
+        const node = this.nodeMap.get(id);
+        return node?.embeddedRoot || node?.embeddedOrigin?.kind === "filter";
+      }));
+      const outgoing = new Map<string, [string, Set<string>][]>();
+      for (const [key, children] of this.expansionNodes) {
+        if (key === badgeKey) continue;
+        const split = key.lastIndexOf("::");
+        const parent = key.slice(0, split);
+        if (!container.memberIds.has(parent)) continue;
+        const claims = outgoing.get(parent) ?? [];
+        claims.push([key.slice(split + 2), children]);
+        outgoing.set(parent, claims);
+      }
+      for (const parent of reachable) for (const [linkType, children] of outgoing.get(parent) ?? []) {
+        for (const id of children) {
+          if (!container.memberIds.has(id) || reachable.has(id)) continue;
+          reachable.add(id);
+          const child = this.nodeMap.get(id);
+          const owner = this.nodeMap.get(parent);
+          if (removedNodeIds.delete(id) && child?.embeddedOrigin?.kind === "expansion" && owner)
+            child.embeddedOrigin = { ...child.embeddedOrigin, sourceNodeId: owner.embeddedSourceNodeId ?? owner.sourcePath, linkType };
         }
       }
       this.edges = this.edges.filter((edge) =>
@@ -11925,9 +12106,9 @@ export class GraphEngine {
       let child = this.nodeMap.get(childId);
       if (!child) {
         const angle = this.deterministicAngle(`${sourceNode.id}::${target.path}::${property}`);
-        const distance = linkType.linkType !== "Direction Based" && Number.isFinite(linkType.linkDistance)
-          ? linkType.linkDistance
-          : 120;
+        const distance = linkType.linkType === "Direction Based" ? 120
+          : explicitPosition(linkType, "linkDistance") ?? this.clamp(
+            this.getLinkTypePhysicsConfig(property).preferredDistance ?? this.linkDistance, 20, 800);
         child = {
           id: childId,
           sourcePath: target.path,
@@ -12072,134 +12253,61 @@ export class GraphEngine {
     const property = this.normalizeLinkType(String(linkType.property ?? ""));
     if (!property) return;
 
-    const startSourceNodeId = String(sourceNodeId ?? "").trim() || sourceFile.path;
-    const embeddedSourceNode = this.nodeMap.get(startSourceNodeId);
-    if (embeddedSourceNode?.stateOwnerPath && embeddedSourceNode.embeddedInstanceId) {
-      this.expandEmbeddedLinkTypeChainLevel(embeddedSourceNode, linkType);
+    const id = sourceNodeId || sourceFile.path;
+    const source = this.nodeMap.get(id);
+    if (!source) return;
+    const instance = source.embeddedInstanceId;
+    const container = instance && this.embeddedGraphContainers.get(instance);
+    if (instance && !container) return;
+    const matches = this.resolveEdgeCandidates([property], this.getPersistableBadgeLinkTypesForNode(source));
+    if (matches.length !== 1 || matches[0].definition?.definitionId !== linkType.definitionId) {
+      new Notice("Ambiguous badge definition for " + property);
       return;
     }
-    const queue: Array<{ sourcePath: string; sourceNodeId: string }> = [{
-      sourcePath: sourceFile.path,
-      sourceNodeId: startSourceNodeId
-    }];
-    const visitedPaths = new Set<string>();
-    let processed = 0;
-    let firstToggleEvent: BadgeExpansionRuntimeEvent | null = null;
-
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      const sourcePath = String(current.sourcePath ?? "").trim();
-      const runtimeSourceNodeId = String(current.sourceNodeId ?? "").trim();
-      if (!sourcePath || !runtimeSourceNodeId) continue;
-
-      const badgeKey = this.badgeKey(runtimeSourceNodeId, property);
-      const visitKey = `${sourcePath}::${property}`;
-      if (visitedPaths.has(visitKey)) continue;
-      visitedPaths.add(visitKey);
-
-      if (!this.expandedByBadge.has(badgeKey)) {
-        const source = this.app.vault.getAbstractFileByPath(sourcePath);
-        if (!(source instanceof TFile)) continue;
-        const toggleEvent = this.expandBadgeRuntime(source, this.linkTypeBadgeId(linkType), runtimeSourceNodeId);
-        if (!toggleEvent) continue;
-        firstToggleEvent = firstToggleEvent ?? toggleEvent;
-      }
-
-      const childNodeIds = Array.from(this.expansionNodes.get(badgeKey) ?? []);
-      for (const childNodeId of childNodeIds) {
-        const childPath = this.getSourcePathForNodeId(childNodeId);
-        if (!childPath) continue;
-        const childFile = this.app.vault.getAbstractFileByPath(childPath);
-        if (!(childFile instanceof TFile)) continue;
-        if (this.linkResolver.resolveLinkedTargets(childFile, { property } as O3LinkType).length === 0) continue;
-
-        const childRuntimeNodeId = this.nodeMap.has(childNodeId)
-          ? childNodeId
-          : this.getVisibleNodeIdForSourcePath(childPath);
-        if (!childRuntimeNodeId) continue;
-        queue.push({
-          sourcePath: childPath,
-          sourceNodeId: childRuntimeNodeId
-        });
-      }
-
-      processed++;
-      if (processed % 25 === 0) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-      }
+    const guard = badgeCommands(this.badgeContext(source, linkType), {});
+    const current = () => this.nodeMap.get(id) === source && guard.current()
+      && (!instance || this.embeddedGraphContainers.get(instance) === container);
+    const key = (node: string) => this.badgeKey(node, property);
+    const open = (hop: Hop) => this.expandedByBadge.has(key(hop.id));
+    const actual = (parent: string, file: TFile) => {
+      const matches = [...(this.expansionNodes.get(key(parent)) ?? [])].filter(child => {
+        const node = this.nodeMap.get(child);
+        return node?.sourcePath === file.path && node.embeddedInstanceId === instance;
+      });
+      return matches.length === 1 ? matches[0] : undefined;
+    };
+    const plan = await planChain({ id, file: sourceFile }, linkType, !!instance, this.linkResolver, open,
+      (parent, file) => {
+        if (open(parent)) return actual(parent.id, file);
+        return linkType.linkDuplicateNodes ? this.formatDuplicateNodeId(parent.id, file.path, property) : file.path;
+      }, current);
+    if (!plan || !plan.valid()) return;
+    for (const [path, file] of plan.targets) if (!file) new Notice("Missing " + path);
+    if (!plan.changes.length) return;
+    const changed: string[] = [];
+    const runtime = new Map<string, string>();
+    for (const hop of plan.changes) {
+      const parent = hop.parent;
+      const nodeId = parent ? actual(runtime.get(parent.id) ?? parent.id, hop.file) : id;
+      if (!nodeId) continue;
+      runtime.set(hop.id, nodeId);
+      if (this.expandedByBadge.has(key(nodeId))) continue;
+      if (instance) this.toggleEmbeddedNodeExpansion(this.nodeMap.get(nodeId)!, linkType, false);
+      else if (!this.expandBadgeRuntime(hop.file, this.linkTypeBadgeId(linkType), nodeId)) continue;
+      changed.push(nodeId);
     }
-
-    if (!firstToggleEvent) return;
-
+    const first = changed[0];
+    if (!first) return;
+    if (instance && source.stateOwnerPath) {
+      await this.menuOptions.onEmbeddedGraphRuntimeChanged?.(source.stateOwnerPath, instance, "badge-expansion", plan.valid);
+      return;
+    }
     this.refreshHoveredHighlightNodes();
     this.reconcileCurrentFilesFromVisibleState();
-    const files = this.getCurrentFilesAsTFiles();
-    this.lastFiles = files;
-    this.lastLinkTypeSourceFiles = files;
+    this.lastFiles = this.lastLinkTypeSourceFiles = this.getCurrentFilesAsTFiles();
     this.rebuildEdges();
-    this.menuOptions.onBadgeExpansionToggled?.(
-      firstToggleEvent.sourceNodeId,
-      firstToggleEvent.sourcePath,
-      firstToggleEvent.linkType,
-      firstToggleEvent.expanded,
-      firstToggleEvent.expansionId,
-      firstToggleEvent.parentExpansionId
-    );
-  }
-
-  private expandEmbeddedLinkTypeChainLevel(
-    sourceNode: GraphNode,
-    linkType: O3LinkType
-  ): void {
-    const property = this.normalizeLinkType(String(linkType.property ?? ""));
-    const instanceId = sourceNode.embeddedInstanceId;
-    const ownerPath = sourceNode.stateOwnerPath;
-    const container = instanceId ? this.embeddedGraphContainers.get(instanceId) : null;
-    if (!property || !instanceId || !ownerPath || !container) return;
-
-    const sourceBadgeKey = this.badgeKey(sourceNode.id, property);
-    if (!this.expandedByBadge.has(sourceBadgeKey)) {
-      this.toggleEmbeddedNodeExpansion(sourceNode, linkType, false);
-      void this.menuOptions.onEmbeddedGraphRuntimeChanged?.(ownerPath, instanceId, "badge-expansion");
-      return;
-    }
-
-    const visited = new Set<string>([sourceNode.id]);
-    let frontier = new Set<string>(this.expansionNodes.get(sourceBadgeKey) ?? []);
-    while (frontier.size > 0) {
-      const candidates = Array.from(frontier)
-        .map((nodeId) => this.nodeMap.get(nodeId))
-        .filter((node): node is GraphNode =>
-          Boolean(
-            node
-            && node.embeddedInstanceId === instanceId
-            && !this.expandedByBadge.has(this.badgeKey(node.id, property))
-          )
-        )
-        .filter((node) => {
-          const file = this.app.vault.getAbstractFileByPath(node.sourcePath);
-          return file instanceof TFile && this.linkResolver.resolveLinkedTargets(file, linkType).length > 0;
-        });
-      if (candidates.length > 0) {
-        for (const candidate of candidates) {
-          this.toggleEmbeddedNodeExpansion(candidate, linkType, false);
-        }
-        void this.menuOptions.onEmbeddedGraphRuntimeChanged?.(ownerPath, instanceId, "badge-expansion");
-        return;
-      }
-
-      const next = new Set<string>();
-      for (const parentId of frontier) {
-        if (visited.has(parentId)) continue;
-        visited.add(parentId);
-        const badgeKey = this.badgeKey(parentId, property);
-        for (const childId of this.expansionNodes.get(badgeKey) ?? []) {
-          if (!container.memberIds.has(childId) || visited.has(childId)) continue;
-          next.add(childId);
-        }
-      }
-      frontier = next;
-    }
+    await this.menuOptions.onBadgeExpansionToggled?.(first, this.getSourcePathForNodeId(first), property,
+      true, key(first), this.expansionParent.get(key(first)) ?? null, changed, plan.valid);
   }
 
   private expandBadgeRuntime(
@@ -12284,11 +12392,95 @@ export class GraphEngine {
     this.safeDraw();
   }
 
+  private previewFrame?: number;
+  private previewSource?: GraphNode[];
+  private previewCurrent?: () => boolean;
+  private previewOverlay?: HTMLDivElement;
+  private previewScene?: GraphEngine;
+  private previewValues?: Partial<GraphSimulationSettings & { badgeFarViewThreshold: number }>;
+
+  // Only the drawing pass sees this scene. Snapshot readers and the normal
+  // simulation always use the live engine, even during unload or a peer write.
+  previewProjectSettings(values?: Partial<GraphSimulationSettings & { badgeFarViewThreshold: number }>, current?: () => boolean) {
+    if (this.previewFrame !== undefined) window.cancelAnimationFrame(this.previewFrame);
+    this.previewFrame = undefined;
+    this.previewValues = values;
+    this.previewCurrent = current;
+    if (!values || !current || this.destroyed) {
+      if (!this.previewOverlay && !this.previewScene) return;
+      this.previewOverlay?.remove();
+      if (this.previewOverlay) this.badgeOverlay.hidden = false;
+      this.previewOverlay = undefined;
+      this.previewSource = undefined;
+      this.previewScene = undefined;
+      this.badgesDirty = true;
+      if (!this.destroyed) this.requestRender();
+      return;
+    }
+
+    const frame = (time: number) => {
+      if (this.previewValues !== values) return;
+      this.previewFrame = undefined;
+      if (!current() || this.destroyed) {
+        this.previewProjectSettings();
+        return;
+      }
+      if (!this.previewScene || this.previewSource !== this.nodes) {
+        this.previewSource = this.nodes;
+        const scene = Object.create(this) as GraphEngine;
+        scene.previewValues = undefined;
+        scene.nodes = this.nodes.map(node => ({ ...node, pinButton: null, lensButton: null }));
+        if (this.badgeOverlay) {
+          if (!this.previewOverlay) {
+            this.previewOverlay = this.badgeOverlay.cloneNode(false) as HTMLDivElement;
+            this.previewOverlay.inert = true;
+            this.badgeOverlay.after(this.previewOverlay);
+            this.badgeOverlay.hidden = true;
+          }
+          this.previewOverlay.empty();
+          scene.badgeOverlay = this.previewOverlay;
+          scene.retainedBadges = new Map();
+          scene.badgeStrips = new Map();
+          scene.nodePinButtons = new Map();
+          scene.nodeLensButtons = new Map();
+        }
+        scene.nodeMap = new Map(scene.nodes.map(node => [node.id, node]));
+        scene.parentContainers = new Map([...this.parentContainers].map(([id, c]) => [id, { ...c }]));
+        scene.embeddedGraphContainers = new Map([...this.embeddedGraphContainers].map(([id, c]) => [id, { ...c }]));
+        scene.directionLockedNodeTargets = new Map(this.directionLockedNodeTargets);
+        scene.topologyUpdateFrozenNodeIds = new Set();
+        scene.previewScene = undefined;
+        this.previewScene = scene;
+      }
+      const scene = this.previewScene;
+      if (scene.previewValues !== values) {
+        // Removing a draft override exposes the current committed engine value.
+        for (const key of Object.keys(scene.previewValues ?? {})) Reflect.deleteProperty(scene, key);
+        Object.assign(scene, values);
+        scene.previewValues = values;
+        scene.badgesDirty = true;
+        scene.settledFrameCount = 0;
+        scene.lastAnimationFrameAt = 0;
+      }
+      if (time - scene.lastAnimationFrameAt >= scene.getTargetFrameIntervalMs()) {
+        scene.lastAnimationFrameAt = time;
+        const speed = scene.simulationFrozenByHotkey ? 0 : scene.simulateForceLayout(null);
+        scene.safeDraw();
+        if (!scene.shouldContinueSimulation(speed)) return;
+      }
+      this.previewFrame = window.requestAnimationFrame(frame);
+    };
+    this.previewFrame = window.requestAnimationFrame(frame);
+  }
+
   private safeDraw(): void {
     try {
-      this.draw();
+      if (this.previewScene && this.previewSource !== this.nodes && this.previewFrame === undefined) {
+        this.previewProjectSettings(this.previewValues, this.previewCurrent);
+      }
+      (this.previewScene ?? this).draw();
     } catch (error) {
-      console.error("[GraphEngine] render error", error);
+      console.error("[GraphEngine] render error");
     }
   }
 
@@ -12397,31 +12589,39 @@ export class GraphEngine {
   }
 
   private getLinkTypesForNode(node: GraphNode): O3LinkType[] {
+    const project = this.menuOptions?.projectBadges?.();
+    if (project) return project;
     if (!node.embeddedInstanceId) return this.activeNodeBadgeLinkTypes;
     return this.embeddedGraphContainers.get(node.embeddedInstanceId)?.linkTypes
       ?? this.activeNodeBadgeLinkTypes;
   }
 
-  private getBadgeLinkTypesForNode(node: GraphNode): O3LinkType[] {
-    const activeLinkTypes = this.getLinkTypesForNode(node);
-    if (!node.embeddedInstanceId) {
-      return this.mergeBadgeLinkTypeDefinitions(
-        activeLinkTypes,
-        this.visibleNodeBadgeLinkTypes
-      );
+  // Keep the opening Lens in linkTypes for membership and edge replay. Resolve
+  // badge inheritance live so changing project selection also updates open Lenses.
+  private badgeDefinitionsForHost(container: EmbeddedGraphContainerState | undefined, includeVisible: boolean): O3LinkType[] {
+    const project = this.menuOptions?.projectBadges?.();
+    if (project) return project;
+    while (container?.linkTypeId && !container.scopedLens) {
+      const origin = this.nodeMap.get(container.origin);
+      if (!origin) return [];
+      if (!origin.embeddedInstanceId) {
+        container = undefined;
+        break;
+      }
+      container = this.embeddedGraphContainers.get(origin.embeddedInstanceId);
+      if (!container) return [];
     }
-    const shouldIncludeVisibleLinkTypes =
-      node.embeddedInstanceId
-      && (this.graphStore.isNodeSelected(node.id) || this.dragBadgeRevealNodeId === node.id);
-    if (!shouldIncludeVisibleLinkTypes) {
-      return activeLinkTypes;
-    }
-    const container = this.embeddedGraphContainers.get(node.embeddedInstanceId);
+    const active = container?.linkTypes ?? this.activeNodeBadgeLinkTypes;
+    if (!includeVisible || container?.scopedLens) return active;
     return this.mergeBadgeLinkTypeDefinitions(
-      activeLinkTypes,
-      container?.visibleLinkTypeDefinitions ?? [],
-      this.visibleNodeBadgeLinkTypes
+      active, container?.visibleLinkTypeDefinitions ?? [], this.visibleNodeBadgeLinkTypes
     );
+  }
+
+  private getBadgeLinkTypesForNode(node: GraphNode): O3LinkType[] {
+    const container = node.embeddedInstanceId ? this.embeddedGraphContainers.get(node.embeddedInstanceId) : undefined;
+    return this.badgeDefinitionsForHost(container,
+      !node.embeddedInstanceId || this.graphStore.isNodeSelected(node.id) || this.showAllLinkTypeBadgesHeld);
   }
 
   private getPersistableBadgeLinkTypesForNode(node: GraphNode): O3LinkType[] {
@@ -12432,21 +12632,10 @@ export class GraphEngine {
 
   private getPersistableBadgeLinkTypesForContext(contextId: string): O3LinkType[] {
     const embeddedPrefix = "embedded:";
-    if (!contextId.startsWith(embeddedPrefix)) {
-      return this.mergeBadgeLinkTypeDefinitions(
-        this.activeNodeBadgeLinkTypes,
-        this.visibleNodeBadgeLinkTypes
-      );
-    }
-    const container = this.embeddedGraphContainers.get(
-      contextId.slice(embeddedPrefix.length)
-    );
-    const activeLinkTypes = container?.linkTypes ?? this.activeNodeBadgeLinkTypes;
-    return this.mergeBadgeLinkTypeDefinitions(
-      activeLinkTypes,
-      container?.visibleLinkTypeDefinitions ?? [],
-      this.visibleNodeBadgeLinkTypes
-    );
+    const container = contextId.startsWith(embeddedPrefix)
+      ? this.embeddedGraphContainers.get(contextId.slice(embeddedPrefix.length))
+      : undefined;
+    return this.badgeDefinitionsForHost(container, true);
   }
 
   private getLegacyRelationshipLinkType(
@@ -12458,6 +12647,8 @@ export class GraphEngine {
     if (!rawLinkTypeId) return undefined;
     const contextId = String(contextIdRaw ?? "").trim();
     const embeddedPrefix = "embedded:";
+    const project = this.menuOptions?.projectBadges?.();
+    if (project) return resolveBadgeDefinition(project, rawLinkTypeId, d => this.linkTypeLegacyId(d));
     const embeddedContainer = contextId.startsWith(embeddedPrefix)
       ? this.embeddedGraphContainers.get(contextId.slice(embeddedPrefix.length))
       : undefined;
@@ -13183,16 +13374,12 @@ export class GraphEngine {
 
     for (const nodeId of removedNodeIds) {
       this.nodeMap.delete(nodeId);
-      this.nodeBadgeButtons.get(nodeId)?.remove();
-      this.nodeBadgeButtons.delete(nodeId);
       this.nodePinButtons.get(nodeId)?.remove();
       this.nodePinButtons.delete(nodeId);
       this.nodeLensButtons.get(nodeId)?.remove();
       this.nodeLensButtons.delete(nodeId);
     }
     this.nodeMap.delete(normalizedPath);
-    this.nodeBadgeButtons.get(normalizedPath)?.remove();
-    this.nodeBadgeButtons.delete(normalizedPath);
     this.nodePinButtons.get(normalizedPath)?.remove();
     this.nodePinButtons.delete(normalizedPath);
     this.nodeLensButtons.get(normalizedPath)?.remove();
@@ -13244,6 +13431,12 @@ export class GraphEngine {
       (node.sourcePath === normalizedPath || node.id === normalizedPath)
       && !node.stateOwnerPath
     );
+  }
+
+  uniqueOuterSource(path: string): string | undefined {
+    const matches = this.nodes.filter(node => !node.stateOwnerPath && node.sourcePath === path);
+    if (matches.length > 1) console.warn("Ambiguous badge source");
+    return matches.length === 1 ? matches[0].id : undefined;
   }
 
   getVisibleNodeIdForSourcePath(path: string): string | null {
@@ -13311,7 +13504,12 @@ export class GraphEngine {
         } else {
           origin = {
             kind: "lens-membership", ownerPath: membership.ownerPath, provenance: membership.provenance,
-            definition: { definitionId: membership.definitionId, readProperties: membership.readProperties, semantic: "lens", direction: "outgoing" }
+            definition: {
+              definitionId: membership.definitionId,
+              readProperties: membership.readProperties,
+              semantic: "lens",
+              direction: membership.discoveryDirection
+            }
           };
         }
       } else {
@@ -13358,7 +13556,7 @@ export class GraphEngine {
       ? [...container.linkTypes, ...container.visibleLinkTypeDefinitions]
       : [...(this.edgeLinkTypeDefinitions ?? this.activeNodeBadgeLinkTypes), ...this.visibleNodeBadgeLinkTypes,
         ...(this.overlayLinkTypeDefinitions ?? [])];
-    const candidates = this.resolveEdgeCandidates([exact], definitions);
+    const candidates = this.resolveEdgeCandidates([exact], this.menuOptions?.projectBadges?.() ?? definitions);
     return candidates.length === 1 ? candidates[0] : undefined;
   }
 
@@ -13962,6 +14160,8 @@ export class GraphEngine {
       const owner = this.getPrimaryNodeOwner(node.id);
       const origin = node.id === node.sourcePath && this.rootFilePaths.has(node.sourcePath)
         ? { kind: "root" as const }
+        : node.id === node.sourcePath && this.filterFilePaths.has(node.sourcePath)
+          ? { kind: "filter" as const, ...(this.currentFilterId ? { filterId: this.currentFilterId } : {}) }
         : owner ? {
             kind: "expansion" as const,
             sourceNodeId: owner.sourceNodeId,
@@ -14281,11 +14481,11 @@ export class GraphEngine {
         activeLinkTypes: this.activeNodeBadgeLinkTypes.filter(allowsRelationshipEdges).map((linkType) => ({
           property: linkType.property,
           linkType: linkType.linkType,
-          linkDistance: linkType.linkDistance,
-          linkForce: linkType.linkForce,
+          linkDistance: explicitPosition(linkType, "linkDistance"),
+          linkForce: explicitPosition(linkType, "linkForce"),
           linkDirection: linkType.linkDirection,
-          linkXAxis: linkType.linkXAxis,
-          linkYAxis: linkType.linkYAxis
+          linkXAxis: explicitPosition(linkType, "linkXAxis"),
+          linkYAxis: explicitPosition(linkType, "linkYAxis")
         })),
         runtimeOverrides: Object.fromEntries(
           Array.from(this.linkTypePhysics, ([id, config]) => [id, { ...config }])
@@ -14302,7 +14502,8 @@ export class GraphEngine {
         ),
         velocityFreezes: {
           "topology-update": Array.from(this.topologyUpdateFrozenNodeIds),
-          "alt-drag": Array.from(this.altDragFrozenNodeIds),
+          // Legacy diagnostics call the marquee constraint "alt-drag".
+          "alt-drag": Array.from(this.marqueeFrozenNodeIds),
           "lens-owner": Array.from(this.embeddedGraphContainers.values(), (item) => item.origin),
           "dragged-lens-descendant": Array.from(this.getDraggedLensDescendantNodeIds())
         }
@@ -14321,7 +14522,8 @@ export class GraphEngine {
     }
 
     const owners = this.nodeOwners.get(nodeId);
-    const ownerKey = owners ? Array.from(owners).sort((a, b) => a.localeCompare(b))[0] : null;
+    // Retain the source that reached this occurrence before any back edge.
+    const ownerKey = owners?.values().next().value;
     if (!ownerKey) return null;
     const separator = ownerKey.lastIndexOf("::");
     if (separator <= 0) return null;
@@ -14400,7 +14602,7 @@ export class GraphEngine {
       textFadeThreshold: this.textFadeThreshold
     };
 
-    for (const key of Object.keys(values) as SettingKey[]) {
+    for (const key of Object.keys(values) as (keyof GraphSimulationSettings)[]) {
       const control = this.settingControls[key];
       if (!control) continue;
       const value = values[key];

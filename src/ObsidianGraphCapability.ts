@@ -13,10 +13,11 @@ export function hasNonEmptyGraphValue(value: unknown): boolean {
 }
 
 export function isObsidianGraphCapable(app: App, file: TFile, frontmatter: Record<string, unknown>,
-  keys: GraphPropertyKeys, defaults: readonly string[], identifier: NoteTypeIdentifier): boolean {
-  if (frontmatterMatchesIdentifier(frontmatter, identifier)
+  keys: GraphPropertyKeys, defaults: readonly string[], identifier: NoteTypeIdentifier, lenses?: import("./DefaultLenses").DefaultLenses): boolean {
+  if (frontmatterMatchesIdentifier(frontmatter, identifier, app, file.path)
     || resolveEffectiveRootProperties(frontmatter, keys, defaults).authoritative
     || hasNonEmptyGraphValue(readFrontmatterPropertyByKey(frontmatter, keys, "connectedBaseFilter"))) return true;
+  if (lenses?.members(file).next().value) return true;
   return defaults.some(raw => {
     const property = String(raw ?? "").trim();
     if (!property) return false;

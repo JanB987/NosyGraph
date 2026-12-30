@@ -7,6 +7,7 @@ export interface GraphRelationshipEdgeVisibilityInput {
 }
 
 export interface GraphNodeBadgeVisibilityInput {
+  project?: boolean;
   marqueeSelectionActive: boolean;
   dragging: boolean;
   draggedNode: boolean;
@@ -34,6 +35,15 @@ export interface GraphEdgeLineWidthInput {
  * or access renderer/Obsidian state.
  */
 export class GraphRenderVisibilityPolicy {
+  // Both endpoints are already present and the project selected this definition.
+  allowsOrdinaryConnection(definition: import("../O3LinkType").O3LinkType): boolean {
+    return !definition.ganttRole && definition.semantic === "link" && definition.isValid
+      && definition.isSupportedLinkType && this.shouldRenderRelationshipEdge({
+        selected: true, parentSemantic: false, duplicateNodes: definition.linkDuplicateNodes,
+        discoveryEnabled: definition.linkDiscovery !== false, targetAlreadyVisible: true
+      });
+  }
+
   shouldRenderRelationshipEdge(input: GraphRelationshipEdgeVisibilityInput): boolean {
     return input.selected
       && !input.parentSemantic
@@ -44,26 +54,12 @@ export class GraphRenderVisibilityPolicy {
 
   shouldShowNodeBadges(input: GraphNodeBadgeVisibilityInput): boolean {
     if (input.marqueeSelectionActive) return false;
-    if (input.dragging) {
-      if (input.draggedNode) return false;
-      return input.showAll || input.selected || input.dragRevealTarget;
-    }
-    return input.showAll
-      || input.selected
-      || input.dragRevealTarget;
+    if (input.dragging && input.draggedNode) return false;
+    return input.selected || input.showAll;
   }
 
-  /**
-   * Ordinary badges retain the selected-node rule. Lens badges are the only
-   * exception: an eligible unselected node may expose a compact badge, while
-   * selection/show-all/drag reveal still exposes empty Lens definitions.
-   */
   shouldShowBadge(input: GraphBadgeDefinitionVisibilityInput): boolean {
-    if (input.marqueeSelectionActive) return false;
-    const selectedContext = input.showAll || input.selected || input.dragRevealTarget;
-    if (input.dragging && input.draggedNode) return false;
-    if (selectedContext) return true;
-    return input.semantic === "lens" && input.hasRelationships;
+    return this.shouldShowNodeBadges(input);
   }
 
   getEdgeLineWidth(input: GraphEdgeLineWidthInput): number {

@@ -1,82 +1,55 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TFile } from "obsidian";
+import { expect, it, vi } from "vitest";
+
 
 vi.mock("obsidian", () => ({
-  FileView: class {}, Modal: class {}, Component: class {},
+  EditableFileView: class {}, FileView: class {}, Modal: class {}, Component: class {},
   TFile: class {}, TFolder: class {}, Menu: class {}, Notice: class {}
 }));
 
 import { BasesGraphView } from "./GraphView";
-import { O3GraphState } from "./O3GraphState";
+import { TFile } from "obsidian";
+import { DEFAULT_NOTE_TYPE_IDENTIFIERS } from "./NoteTypeIdentifier";
+import { DEFAULT_GRAPH_PROPERTY_KEYS } from "./GraphPropertyKeys";
+import { GraphEngine } from "./GraphEngine";
 
-// Exercise the production view's persistence methods without mounting its canvas.
-function viewFixture() {
-  const state = new O3GraphState({ path: "Graph.md" } as TFile);
-  const writeState = vi.fn(async () => true);
+it("R4c retires local editing and refreshes priority and relative icon sources independently", async () => {
+  const files = ["A.md", "Folder/B.md"].map(path => Object.assign(new TFile(), { path, extension: "md" }));
+  const data = new Map<any, any>([
+    [files[0], { type: "graphStyleRule", property: "priority", value: "high", color: "red" }],
+    [files[1], { type: "graphStyleRule", property: "status", value: "review", color: "blue", symbol: "./flag.svg" }]
+  ]);
+  const fm = { activeStyleRules: files.map(f => f.path) };
   const view = Object.assign(Object.create(BasesGraphView.prototype), {
-    isFileMode: true,
-    graphNotePersistenceEnabled: true,
-    isClosingOrUnloadingGraphView: false,
-    isHydratingGraphRuntime: false,
-    hasCompletedInitialGraphRuntimeHydration: true,
-    graphState: state,
-    graphDocumentStore: { writeState },
-    groupingRules: [{ property: "status", operator: "equals", value: "DONE", color: "#00cc77" }],
-    groupingPersistTimer: null,
-    pendingGroupingWrite: null
+    app: { metadataCache: { getFileCache: (f: any) => ({ frontmatter: data.get(f) ?? fm }),
+      getFirstLinkpathDest: (p: string) => files.find(f => f.path === p) } },
+    nodeMetadataCache: new Map([["Task", { priority: "high", status: "review" }]]),
+    file: { path: "Project.md" }, graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
+    groupPropertyKeys: { icon: "symbol" }, noteTypeIdentifiers: DEFAULT_NOTE_TYPE_IDENTIFIERS,
+    currentGraphFiles: [], engine: { refreshGroupStyles: vi.fn() },
+    updateRelevantProperties: vi.fn(), rebuildGraph: vi.fn()
   });
-  return { view, state, writeState };
-}
-
-describe("live GraphView grouping writes", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.stubGlobal("window", globalThis);
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  });
-
-  it("debounces edits and flushes the last rule state before the timer expires", async () => {
-    const { view, state, writeState } = viewFixture();
-    view.scheduleGroupingStateWrite();
-    view.groupingRules[0].color = "#123456";
-    view.scheduleGroupingStateWrite();
-    await vi.advanceTimersByTimeAsync(100);
-    expect(writeState).not.toHaveBeenCalled();
-    await view.flushGroupingStateWrite();
-    expect(writeState).toHaveBeenCalledExactlyOnceWith(state, { reason: "graph-settings" });
-    expect(state.state.settings?.groupingRules?.[0].color).toBe("#123456");
-    await vi.advanceTimersByTimeAsync(300);
-    expect(writeState).toHaveBeenCalledTimes(1);
-  });
-
-  it("writes the captured owner if a following graph tab changes its source", async () => {
-    const { view, state, writeState } = viewFixture();
-    view.scheduleGroupingStateWrite();
-    const other = new O3GraphState({ path: "Other.md" } as TFile);
-    const otherWrite = vi.fn();
-    view.graphState = other;
-    view.graphDocumentStore = { writeState: otherWrite };
-    await vi.advanceTimersByTimeAsync(250);
-    expect(writeState).toHaveBeenCalledExactlyOnceWith(state, { reason: "graph-settings" });
-    expect(otherWrite).not.toHaveBeenCalled();
-    expect(other.state.settings).toBeUndefined();
-  });
-
-  it.each([
-    { graphNotePersistenceEnabled: false },
-    { isFileMode: false },
-    { isHydratingGraphRuntime: true },
-    { hasCompletedInitialGraphRuntimeHydration: false },
-    { isClosingOrUnloadingGraphView: true }
-  ])("does not schedule unauthorized or startup writes: %j", async (flags) => {
-    const { view, state, writeState } = viewFixture();
-    Object.assign(view, flags);
-    view.scheduleGroupingStateWrite();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(writeState).not.toHaveBeenCalled();
-    expect(state.state.settings).toBeUndefined();
-  });
+  const raw = [{ property: "x", extension: 7 }];
+  expect(view.serializePresentation({}, { groupingRules: raw }).groupingRules).toBe(raw);
+  expect(view.serializePresentation({}, {})).not.toHaveProperty("groupingRules");
+  expect(view.scheduleGroupingStateWrite).toBeUndefined();
+  expect(GraphEngine.prototype).not.toHaveProperty("appendGroupingSettings");
+  const check = async (color: string) => {
+    await view.handleGraphEvent({ type: "GROUP_CHANGED" });
+    expect(view.evaluateGroupingStyle("Task")).toEqual({ color, icon: "./flag.svg", iconSourcePath: files[1].path });
+  };
+  view.isFileMode = true;
+  view.graphState = { legacyEmptyGroups: true };
+  view.defaultActiveStyleRules = files.map(f => f.path);
+  expect(view.readActiveGroupsValueWithDefaults({ activeGroups: ["old"] })).toEqual(fm.activeStyleRules);
+  expect(view.readActiveGroupsValueWithDefaults({ activeStyleRules: [] })).toEqual([]);
+  await check("red");
+  fm.activeStyleRules.reverse();
+  await check("blue");
+  delete data.get(files[1]).color;
+  await check("red");
+  expect(view.engine.refreshGroupStyles).toHaveBeenCalledTimes(3);
+  data.get(files[0]).type = "graphGroup";
+  data.get(files[1]).type = "graphGroup";
+  await view.handleGraphEvent({ type: "GROUP_CHANGED" });
+  expect(view.groupingRules).toEqual([]);
 });

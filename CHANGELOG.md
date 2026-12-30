@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0 - Desktop prerelease
+
+- Require Obsidian 1.5.3 or later on desktop. This prerelease excludes mobile.
+- Initialize previously unconfigured root defaults from the mapped property and `rootNodes`. Change legacy Freeze **F** to **Alt**. See [how to opt out](docs/upgrade.md#from-published-031).
+- Switch between Markdown, Graph and Gantt on the same project note. Open a Graph or Gantt Lens inside either view.
+- Choose LinkTypes once per project. In Graph, select a node or hold **B** to reveal badges. In Gantt, badges stay visible on the chosen Schedule.
+- Compare Schedules, edit task dates and preview dependency recalculation. Pressing Alt while dragging a date handle keeps the date preview active. Press Escape before dropping to cancel.
+- Hover over a compact task label or focus it with the keyboard to read its dates and warnings. Rows grow when badges or handles need extra space.
+- Group timeline rows by task, Schedule or linked notes. Reorder headings, drag tasks between groups and undo a group drop.
+- **Manual migration required for existing styling.** Move appearance rules from `activeGroups` to `activeStyleRules`. Groups now define Gantt levels. Replace experimental Group Types with Group notes.
+
+Review the [prerelease notes and known limits](docs/releases/0.4.0.md) and [upgrade and rollback guide](docs/upgrade.md) before upgrading from [0.3.1](docs/releases/0.3.1.md).
+
 ## 0.3.1 - 2026-11-21
 
 ### Fixed

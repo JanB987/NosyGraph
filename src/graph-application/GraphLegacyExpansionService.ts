@@ -23,6 +23,7 @@ export interface GraphLegacyExpansionServiceOptions<TNode extends GraphLegacyExp
   nodeOwners: Map<string, Set<string>>;
   expansionParent: Map<string, string | null>;
   rootFilePaths: ReadonlySet<string>;
+  isFilterMember?(id: string): boolean;
   getFile(source: TFile | string): TFile | undefined;
   getSourcePath(file: TFile): string;
   resolveTargets(file: TFile, property: string, sourceNodeId: string): readonly GraphLegacyExpansionTarget[];
@@ -72,7 +73,16 @@ export class GraphLegacyExpansionService<TNode extends GraphLegacyExpansionNode,
     let toggleEvent: GraphLegacyExpansionToggleEvent | null = null;
 
     if (this.options.expandedByBadge.has(badgeKey)) {
+      // A shared member retains its own open branches under a surviving owner.
       const subtree = this.getExpansionSubtree(badgeKey);
+      for (const child of subtree) {
+        if (child === badgeKey) continue;
+        const sourceId = child.slice(0, child.lastIndexOf("::"));
+        const other = [...(this.options.nodeOwners.get(sourceId) ?? [])].find(owner => !subtree.has(owner));
+        if (!other && !this.options.isFilterMember?.(sourceId)) continue;
+        this.options.expansionParent.set(child, other ?? null);
+        for (const retained of this.getExpansionSubtree(child)) subtree.delete(retained);
+      }
       const adjacency = new Map<string, Set<string>>();
       for (const key of subtree) adjacency.set(key, new Set<string>());
       for (const [child, parent] of this.options.expansionParent.entries()) {
@@ -102,7 +112,7 @@ export class GraphLegacyExpansionService<TNode extends GraphLegacyExpansionNode,
           owners.delete(subKey);
           if (owners.size === 0) {
             this.options.nodeOwners.delete(nodePath);
-            if (!this.options.rootFilePaths.has(nodePath)) {
+            if (!this.options.rootFilePaths.has(nodePath) && !this.options.isFilterMember?.(nodePath)) {
               this.options.removeCurrentFileIfUnowned(nodePath);
             }
           }

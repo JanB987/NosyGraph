@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 
 const { notice } = vi.hoisted(() => ({ notice: vi.fn() }));
 vi.mock("obsidian", () => ({
-  FileView: class {}, Modal: class {}, Component: class {},
+  EditableFileView: class {}, FileView: class {}, Modal: class {}, Component: class {},
   TFile: class {}, TFolder: class {}, Menu: class {},
   Notice: class { constructor(message: string) { notice(message); } }
 }));
@@ -27,7 +27,7 @@ it("shows the unsupported-filter diagnostic instead of a zero-match notice", () 
     view.reportConnectedBaseFilterResult("[[Filters/graph.base#Test]]");
     view.reportConnectedBaseFilterResult("[[Filters/graph.base#Test]]");
     expect(notice).toHaveBeenCalledExactlyOnceWith(message);
-    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledExactlyOnceWith("[GraphView] Connected Base filter issue");
   } finally {
     warning.mockRestore();
   }

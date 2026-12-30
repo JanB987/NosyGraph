@@ -45,7 +45,7 @@ export class ObsidianGraphLinkInputHandler {
           return Boolean(targetFile && getGraphMarkdownFile(this.app, request.target.path) === targetFile
             && request.isCurrent());
         } catch (error) {
-          console.error("[GraphLinkInput] Failed to verify the target or LinkType:", error);
+          console.error("[GraphLinkInput] Failed to verify the target or LinkType:");
           return false;
         }
       };
@@ -63,12 +63,13 @@ class GraphLinkInputModal extends Modal {
   private query = "";
   private items: LinkInputItem[] = [];
   private selectedIndex = 0;
+  private resultRows: HTMLDivElement[] = [];
   private rows?: LinkInputRow[];
   private origin: GraphLinkInputOrigin = "clipboard-batch";
   private controlsEl!: HTMLDivElement;
   private messageEl!: HTMLDivElement;
   private busy = false;
-  private closed = false;
+  private inputClosed = false;
   private settled = false;
   private needsReopen = false;
   private lastResult: GraphBadgeInputResult = { added: [], removed: [], skipped: [] };
@@ -134,7 +135,7 @@ class GraphLinkInputModal extends Modal {
       this.syncInputValue();
     });
     this.inputEl.addEventListener("paste", (event) => this.handlePaste(event));
-    this.contentEl.addEventListener("keydown", this.handleKeyDown);
+    this.contentEl.addEventListener("keydown", this.handleKeyDown, true);
 
     this.renderMembership();
     this.refreshItems();
@@ -142,9 +143,9 @@ class GraphLinkInputModal extends Modal {
   }
 
   onClose(): void {
-    this.closed = true;
+    this.inputClosed = true;
     this.unsubscribePreference?.();
-    this.contentEl.removeEventListener("keydown", this.handleKeyDown);
+    this.contentEl.removeEventListener("keydown", this.handleKeyDown, true);
     this.contentEl.empty();
     if (!this.busy) this.settle();
   }
@@ -177,19 +178,23 @@ class GraphLinkInputModal extends Modal {
       return;
     }
     if (this.rows || this.busy || this.needsReopen) return;
-    if (event.key === "ArrowDown") {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      this.selectedIndex = Math.min(this.selectedIndex + 1, Math.max(this.items.length - 1, 0));
-      this.renderItems();
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      this.selectedIndex = Math.max(this.selectedIndex - 1, 0);
-      this.renderItems();
-      return;
+      event.stopPropagation();
+      const next = this.selectedIndex + (event.key === "ArrowDown" ? 1 : -1);
+      this.highlightResult(next);
+      this.resultRows[this.selectedIndex]?.scrollIntoView({ block: "nearest" });
     }
   };
+
+  // Keep the pointer target mounted from hover through click, including keyboard navigation.
+  private highlightResult(index: number): void {
+    const row = this.resultRows[index];
+    if (!row || index === this.selectedIndex) return;
+    setStyle(this.resultRows[this.selectedIndex], "background", "");
+    this.selectedIndex = index;
+    setStyle(row, "background", "var(--background-modifier-hover)");
+  }
 
   private handlePaste(event: ClipboardEvent): void {
     if (event.defaultPrevented) return;
@@ -222,7 +227,7 @@ class GraphLinkInputModal extends Modal {
     } catch (error) {
       this.inputEl.value = this.query;
       this.messageEl.setText("Could not preview the pasted note links.");
-      console.error("[GraphLinkInput] Failed to preview pasted links:", error);
+      console.error("[GraphLinkInput] Failed to preview pasted links:");
       return true;
     }
     if (!pasted) return false;
@@ -250,9 +255,9 @@ class GraphLinkInputModal extends Modal {
     this.membershipToggle = this.contentEl.createEl("button", { attr: { type: "button", "aria-label": BADGE_MEMBERSHIP_LABEL } });
     this.destinationEl = this.contentEl.createDiv({ attr: { role: "status" } });
     this.membershipToggle.addEventListener("click", () => {
-      if (this.busy || this.closed) return;
+      if (this.busy || this.inputClosed) return;
       void this.preference.set(!this.preference.get().value).catch((error) => {
-        console.error("[GraphLinkInput] Failed to save the membership preference:", error);
+        console.error("[GraphLinkInput] Failed to save the membership preference:");
         new Notice("Could not save the graph membership preference.");
       });
     });
@@ -329,6 +334,7 @@ class GraphLinkInputModal extends Modal {
   }
 
   private renderBatch(): void {
+    this.resultRows = [];
     this.listEl.empty();
     this.controlsEl.empty();
     this.inputEl.disabled = this.busy || this.needsReopen;
@@ -418,25 +424,41 @@ class GraphLinkInputModal extends Modal {
   }
 
   private async runSubmission(item?: LinkInputItem): Promise<void> {
-    if (this.busy || this.closed || this.needsReopen || (!item && !this.rows?.some((row) => this.canSubmitRow(row)))) return;
+    if (this.busy || this.inputClosed || this.needsReopen || (!item && !this.rows?.some((row) => this.canSubmitRow(row)))) return;
     const option = this.captureMembership();
-    if (!option) return;
-    if (!this.isCurrent()) {
-      this.needsReopen = true;
-      this.inputEl.disabled = true;
-      this.messageEl.setText("The note or LinkType changed. Reopen the badge input to review it.");
-      if (this.rows) this.renderBatch();
+    if (!option) {
+      if (this.preference.get().saving) {
+        new Notice("Membership preference is still saving. Try again when it finishes.");
+      } else {
+        new Notice("Choose a membership property or turn off graph membership, then select the note again.");
+        this.destinationEl.querySelector("select")?.focus();
+      }
       return;
     }
     this.busy = this.inputEl.disabled = true;
     this.renderMembership();
     if (this.rows) this.renderBatch();
     try {
+      if (this.request.prepareValidation) {
+        await this.request.prepareValidation();
+        if (this.inputClosed) return;
+      }
+      if (!this.isCurrent()) {
+        this.needsReopen = true;
+        this.inputEl.disabled = true;
+        this.messageEl.setText("The note or LinkType changed. Reopen the badge input to review it.");
+        if (this.rows) this.renderBatch();
+        return;
+      }
       if (item) {
         const file = item.kind === "file" ? item.file : await this.createMarkdownFile(item.title);
         this.rows = [{ text: file.path, path: file.path, file, status: "ready" }];
         this.origin = "single-note-input";
         this.query = this.inputEl.value = "";
+        if (item.kind === "create" && this.request.prepareValidation) {
+          await this.request.prepareValidation();
+          if (this.inputClosed) return;
+        }
         if (!this.isCurrent()) {
           this.needsReopen = true;
           throw new Error("The target or LinkType changed.");
@@ -449,13 +471,13 @@ class GraphLinkInputModal extends Modal {
       const result = await this.submit(entries, this.origin, option);
       this.recordResult(result);
       this.applyResult(pending, result);
-      if (!this.closed && rows.every((row) => !this.canSubmitRow(row) && (row.status === "added" || row.status === "already-present"))) this.close();
+      if (!this.inputClosed && rows.every((row) => !this.canSubmitRow(row) && (row.status === "added" || row.status === "already-present"))) this.close();
     } catch (error) {
-      console.error("[GraphLinkInput] Failed to submit badge input:", error);
+      console.error("[GraphLinkInput] Failed to submit badge input:");
       new Notice(this.needsReopen ? "The note or LinkType changed. Reopen the badge input." : "Failed to save badge input.");
     } finally {
       this.busy = false;
-      if (this.closed) this.settle();
+      if (this.inputClosed) this.settle();
       else {
         if (this.preference.get().value) this.refreshDestinations();
         this.inputEl.disabled = this.needsReopen;
@@ -516,6 +538,7 @@ class GraphLinkInputModal extends Modal {
   }
 
   private renderItems(): void {
+    this.resultRows = [];
     this.listEl.empty();
 
     if (this.items.length === 0) {
@@ -532,12 +555,16 @@ class GraphLinkInputModal extends Modal {
       setStyle(row, "borderRadius", "6px");
       setStyle(row, "cursor", "pointer");
       setStyle(row, "background", index === this.selectedIndex ? "var(--background-modifier-hover)" : "");
-      row.addEventListener("mouseenter", () => {
-        this.selectedIndex = index;
-        this.renderItems();
+      this.resultRows.push(row);
+      row.addEventListener("mouseenter", () => this.highlightResult(index));
+      row.addEventListener("mousedown", event => {
+        if (event.button === 0) event.preventDefault();
       });
-      row.addEventListener("mousedown", (event) => {
+      row.addEventListener("click", event => {
+        if (event.button !== 0 || this.items[index] !== item) return;
         event.preventDefault();
+        event.stopPropagation();
+        this.highlightResult(index);
         void this.chooseItem(item);
       });
 
@@ -556,7 +583,7 @@ class GraphLinkInputModal extends Modal {
   }
 
   private async chooseItem(item: LinkInputItem): Promise<void> {
-    if (this.busy || this.rows || this.closed || this.needsReopen) return;
+    if (this.busy || this.rows || this.inputClosed || this.needsReopen) return;
     if (this.inputEl.value !== this.query) {
       this.syncInputValue();
       return;

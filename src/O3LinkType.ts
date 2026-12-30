@@ -1,3 +1,6 @@
+import { positionFields, positionNumber, type PositionField } from "./graph-domain/GraphPhysicsSettings";
+import { names, inspectAppearance, type Draft } from "./ConnectionAppearance";
+import { optionalAliases, badgePositionAliases, ganttRoleAliases } from "./NoteTypePropertyKeys";
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- NosyGraph parses Obsidian frontmatter, Bases data, and persisted graph JSON whose shapes are validated at runtime. */
 import { TFile } from "obsidian";
 import { normalizeLinkTypeBadgeIcon } from "./LinkTypeBadgeIcon";
@@ -8,6 +11,10 @@ import {
   readConfiguredProperty
 } from "./NoteTypePropertyKeys";
 
+export function explicitPosition(type: O3LinkType, key: PositionField) {
+  return type.positionInputs ? positionNumber(type.positionInputs[key]) : positionNumber(type[key]);
+}
+
 export class O3LinkType {
   file: TFile;
   /** Canonical runtime identity; never serialized as the user's LinkType link. */
@@ -15,6 +22,8 @@ export class O3LinkType {
   key: string;
   property: string;
   properties: string[];
+  lensView?: "graph" | "gantt";
+  lensLinkTypes?: string[];
   writeProperty: string;
   semantic: "link" | "parent" | "lens";
   /** Canonical supported mode or the original unknown frontmatter value. */
@@ -27,12 +36,22 @@ export class O3LinkType {
   linkDiscoveryDirection: "incoming" | "outgoing" | "both";
   pointerDirection: "incoming" | "outgoing" | "none";
   color?: string;
+  deriveParentDates: boolean;
+  ganttRole?: "blockedAnd";
+  badgePosition?: BadgePosition;
   linkTypeIcon?: string;
   #badgeIconSource: unknown;
+  #withoutAppearance?: string;
   #frontmatterWithoutBadgeIcon: string | undefined;
+  appearanceDraft?: Draft;
+  appearanceIssues?: string[];
+  linkLineTransparency?: number;
+  linkLineType?: string;
+  linkArrowheadSize?: number;
   linkLineColor?: string;
   linkLineThickness?: number;
   recursive: boolean;
+  readonly positionInputs: Partial<Record<PositionField, string>> = {};
   linkForce: number;
   linkDistance: number;
   linkDirection: string;
@@ -41,14 +60,22 @@ export class O3LinkType {
   linkDiscovery: boolean;
   linkDuplicateNodes: boolean;
 
-  constructor(file: TFile, fm: unknown, propertyKeys: Partial<LinkTypePropertyKeys> = DEFAULT_LINK_TYPE_PROPERTY_KEYS) {
+  constructor(file: TFile, fm: unknown, propertyKeys: Partial<LinkTypePropertyKeys> = DEFAULT_LINK_TYPE_PROPERTY_KEYS, identifier?: string) {
     const keys = normalizeLinkTypePropertyKeys(propertyKeys);
     const read = (key: keyof LinkTypePropertyKeys): unknown =>
       readConfiguredProperty(fm, keys, DEFAULT_LINK_TYPE_PROPERTY_KEYS, key);
     this.file = file;
+    const lens = fm as { lensView?: unknown; lensLinkTypes?: unknown } | null;
+    if (lens?.lensView === "graph" || lens?.lensView === "gantt") this.lensView = lens.lensView;
+    if (Array.isArray(lens?.lensLinkTypes)) this.lensLinkTypes = lens.lensLinkTypes.filter((id): id is string => typeof id === "string");
     this.definitionId = String(file.path ?? "").trim();
+    if (badgePositionAliases(keys).size) this.badgePosition = normalizeBadgePosition(read("badgePosition"));
+    const role = read("ganttRole");
+    if (ganttRoleAliases(keys).size && typeof role === "string" && role.trim() === "blockedAnd") this.ganttRole = "blockedAnd";
     this.#badgeIconSource = read("linkTypeIcon");
     this.linkTypeIcon = normalizeLinkTypeBadgeIcon(this.#badgeIconSource);
+    this.#withoutAppearance = metadataSignature(fm, new Set(["position",
+      ...names.flatMap(name => [...optionalAliases(keys, identifier ?? "o3LinkType", name)])]));
     this.#frontmatterWithoutBadgeIcon = frontmatterWithoutBadgeIcon(fm, keys);
     this.key = String(read("key") ?? file.basename).trim();
     this.properties = O3LinkType.normalizeProperties(read("property"), read("properties"));
@@ -71,6 +98,10 @@ export class O3LinkType {
       : normalizedLinkType === "lens"
         ? "lens"
         : "link";
+    const derive = optionalAliases(keys, identifier ?? "o3LinkType", "deriveParentDates");
+    this.deriveParentDates = this.semantic === "lens" && !!fm && typeof fm === "object"
+      && Object.keys(fm).filter(k => derive.has(k.trim().toLowerCase())).length === 1
+      && read("deriveParentDates") === true;
     this.linkType = normalizedLinkType === "direction based"
       ? "Direction Based"
       : normalizedLinkType === "force based" || !linkTypeRaw
@@ -98,18 +129,40 @@ export class O3LinkType {
     this.linkLineThickness = Number.isFinite(linkLineThickness) && linkLineThickness > 0
       ? linkLineThickness
       : undefined;
+    const appearance = inspectAppearance((fm ?? {}) as Record<string, unknown>, keys, identifier ?? "o3LinkType");
+    this.appearanceDraft = appearance.draft;
+    this.appearanceIssues = appearance.issues;
+    Object.assign(this, appearance.values);
     this.recursive = read("recursive") === true;
-    const linkForce = Number(read("linkForce"));
-    const linkDistance = Number(read("linkDistance"));
-    this.linkForce = Number.isFinite(linkForce) ? linkForce : 0.01;
-    this.linkDistance = Number.isFinite(linkDistance) ? linkDistance : 120;
+    for (const key of positionFields) {
+      const raw = read(key);
+      if (raw != null && String(raw).trim()) {
+        this.positionInputs[key] = typeof raw === "number" || typeof raw === "string" ? String(raw) : "Invalid";
+      }
+    }
+    const linkForce = positionNumber(read("linkForce"));
+    const linkDistance = positionNumber(read("linkDistance"));
+    this.linkForce = linkForce ?? 0.01;
+    this.linkDistance = linkDistance ?? 120;
     this.linkDirection = String(read("linkDirection") ?? "outgoing").trim().toLowerCase() || "outgoing";
-    const linkYAxis = Number(read("linkYAxis"));
-    const linkXAxis = Number(read("linkXAxis"));
-    this.linkYAxis = Number.isFinite(linkYAxis) ? linkYAxis : 1;
-    this.linkXAxis = Number.isFinite(linkXAxis) ? linkXAxis : 0;
+    const linkYAxis = positionNumber(read("linkYAxis"));
+    const linkXAxis = positionNumber(read("linkXAxis"));
+    this.linkYAxis = linkYAxis ?? 1;
+    this.linkXAxis = linkXAxis ?? 0;
     this.linkDuplicateNodes = read("linkDuplicateNodes") === true;
     this.linkDiscovery = this.linkDuplicateNodes ? false : (read("linkDiscovery") === false ? false : true);
+  }
+
+  canRefreshAppearance(next: O3LinkType) {
+    return this.file === next.file && this.#withoutAppearance !== undefined
+      && this.#withoutAppearance === next.#withoutAppearance;
+  }
+
+  refreshAppearance(next: O3LinkType) {
+    for (const name of names) Object.assign(this, { [name]: next[name] });
+    this.appearanceDraft = next.appearanceDraft;
+    this.appearanceIssues = next.appearanceIssues;
+    this.#frontmatterWithoutBadgeIcon = next.#frontmatterWithoutBadgeIcon;
   }
 
   hasSameDefinitionExceptBadgeIcon(other: O3LinkType): boolean {
@@ -184,7 +237,12 @@ export class O3LinkType {
 
 function frontmatterWithoutBadgeIcon(frontmatter: unknown, keys: LinkTypePropertyKeys): string | undefined {
   if (!frontmatter || typeof frontmatter !== "object") return undefined;
-  const omittedKeys = new Set(["position", keys.linkTypeIcon.toLowerCase(), DEFAULT_LINK_TYPE_PROPERTY_KEYS.linkTypeIcon.toLowerCase()]);
+  const omittedKeys = new Set(["position", ...badgePositionAliases(keys), keys.linkTypeIcon.toLowerCase(), DEFAULT_LINK_TYPE_PROPERTY_KEYS.linkTypeIcon.toLowerCase()]);
+  return metadataSignature(frontmatter, omittedKeys);
+}
+
+function metadataSignature(frontmatter: unknown, omittedKeys: Set<string>) {
+  if (!frontmatter || typeof frontmatter !== "object") return undefined;
   const properties = Object.keys(frontmatter)
     .filter((key) => !omittedKeys.has(key.trim().toLowerCase()))
     .sort()
@@ -197,3 +255,10 @@ function frontmatterWithoutBadgeIcon(frontmatter: unknown, keys: LinkTypePropert
   }
 }
 /* eslint-enable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- Re-enable dynamic-data lint rules after this module. */
+
+export type BadgePosition = "left" | "right" | "over" | "under";
+
+export function normalizeBadgePosition(value: unknown): BadgePosition | undefined {
+  const side = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return side === "left" || side === "right" || side === "over" || side === "under" ? side : undefined;
+}

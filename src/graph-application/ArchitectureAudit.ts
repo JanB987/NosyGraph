@@ -28,19 +28,15 @@ export const ARCHITECTURE_VALIDATION_SCOPE = {
   excludedProductionAreas: [
     {
       path: "src/GraphView.ts",
-      reason: "Live legacy composition has pre-existing strict-type errors."
+      reason: "Obsidian view lifecycle belongs to the host integration."
     },
     {
       path: "src/GraphEngine.ts",
-      reason: "Live legacy solver has pre-existing strict-type errors."
+      reason: "The live renderer depends on the canvas and host UI."
     },
     {
       path: "src/main.ts",
-      reason: "Host entrypoint has pre-existing strict-type errors."
-    },
-    {
-      path: "src/graph/**/*.ts and src/views/**/*.ts",
-      reason: "Working Memory extraction files reference modules outside this package."
+      reason: "The plugin entrypoint composes the Obsidian adapters."
     }
   ],
   completeBundleValidation: "npm run build"

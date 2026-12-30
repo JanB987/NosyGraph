@@ -1,12 +1,20 @@
-import { resolveEffectiveRootProperties } from "./GraphRootPropertyResolver";
+import { defaultFreeze } from "./gantt/EditAction";
+import { graphDefaults } from "./ProjectGraph";
+import { O3GraphStateStore } from "./O3GraphStateStore";
+import { resolveProjectSelection, type ProjectSelection } from "./ProjectSelection";
+import { LinkTypesModal } from "./LinkTypesModal";
+import { editorValues, linkProperties, LinkTypeDefinitions } from "./LinkTypeDefinitions";
+import { queueGraphDocumentMutation } from "./GraphDocumentMutationQueue";
+import { GraphRootDrop } from "./GraphRootDrop";
+import { resolveEffectiveRootProperties, writableRootProperties } from "./GraphRootPropertyResolver";
 import { reconcileRootSnapshots, reconcileEmbeddedRootMembership } from "./GraphRootSnapshotReconciliation";
 import { publishGraphNodeLinks } from "./GraphNodeClipboard";
-import { resolveGraphPropertyFiles } from "./ObsidianGraphNoteLinkPaste";
+import { resolveBodyFiles, resolveDirectRoots, resolveProjectMembership, type ProjectMembership } from "./ProjectMembership";
 import type { GraphBadgeBatchCommitted, GraphBadgeMembershipResult, GraphLinkMutationNodeRef } from "./graph-application/GraphLinkMutation";
 import type { GraphNodeCutSelection } from "./graph-application/GraphNodeCutService";
 import { isGraphNodeCutActive, isGraphNodeCutHolder, type GraphCutChange, type ObsidianGraphNodeCutHost } from "./ObsidianGraphNodeCutHost";
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- NosyGraph parses Obsidian frontmatter, Bases data, and persisted graph JSON whose shapes are validated at runtime. */
-import { App, FileView, Menu, Modal, Notice, WorkspaceLeaf, type ViewStateResult, parseYaml, stringifyYaml, TFile, TFolder } from "obsidian";
+import { ButtonComponent, EditableFileView, Modal, Notice, WorkspaceLeaf, type ViewStateResult, parseYaml, stringifyYaml, TFile, TFolder } from "obsidian";
 import { loadGraphLocalStorage, saveGraphLocalStorage, parseGraphPropertyId } from "./ObsidianCompatibility";
 import { setStyle } from "./domStyle";
 import { hasNonEmptyGraphValue, isObsidianGraphCapable } from "./ObsidianGraphCapability";
@@ -25,7 +33,6 @@ import {
   type GraphSimulationSettings,
   type LinkTypePhysicsConfig,
   type ActiveLinkedVisibleNodeCandidate,
-  type GroupingRule as EngineGroupingRule
 } from "./GraphEngine";
 import { O3GraphDependencyWatcher } from "./O3GraphDependencyWatcher";
 import { O3GraphState, type O3GraphEmbeddedGraphState, type O3GraphEmbeddedLensState, type O3GraphRuntimeNodeSnapshot } from "./O3GraphState";
@@ -38,25 +45,25 @@ import { requestGraphBadgeInput, type GraphBadgeInputIntegration } from "./Obsid
 import { ObsidianGraphLinkMutationHandler } from "./ObsidianGraphLinkMutationHandler";
 import { ObsidianGraphNodeOpenHandler } from "./ObsidianGraphNodeOpenHandler";
 import { ObsidianGraphRootInputHandler } from "./ObsidianGraphRootInputHandler";
-import { ObsidianGraphRootPropertyMutationHandler } from "./ObsidianGraphRootPropertyMutationHandler";
+import { offerRootConfiguration, ObsidianGraphRootPropertyMutationHandler } from "./ObsidianGraphRootPropertyMutationHandler";
 import { ObsidianBaseViewFilterResolver, type ConnectedBaseFilterResult } from "./ObsidianBaseViewFilterResolver";
 import type { ExpandedNodeState, GraphViewState } from "./GraphState";
-import { O3GraphGroup } from "./O3GraphGroup";
+import { readStyleSelection, loadStyleRules, evaluateStyle } from "./GroupSelection";
 import { O3LinkType } from "./O3LinkType";
 import { LinkTypeRegistry } from "./LinkTypeRegistry";
 import { CreateLinkTypeModal, type CreateLinkTypePayload } from "./CreateLinkTypeModal";
 import type { GraphEvent } from "./GraphEvents";
 import { GraphModel } from "./GraphModel";
-import { resolveVisibleRelationshipDefinitions, resolveVisibleRelationshipSelector } from "./graph-application/GraphRelationshipEdgePolicy";
+import { visibleSelectors } from "./GraphLenses";
+import { resolveVisibleRelationshipDefinitions } from "./graph-application/GraphRelationshipEdgePolicy";
 import { extractInternalLinkCandidates, NONE_LINK_TYPE, resolveWikiLinkArray } from "./linkResolver";
 import { StateManager } from "./StateManager";
 import { renameRootLinkValue } from "./GraphRootLinkRename";
-import { normalizeGraphGroupingRules } from "./GraphGroupingRules";
+import type { GraphGroupingRule as GroupRule } from "./GraphGroupingRules";
 import {
   DEFAULT_GRAPH_PROPERTY_KEYS,
   type GraphPropertyKeys,
   normalizeGraphPropertyKeys,
-  readFrontmatterProperty,
   readFrontmatterPropertyByKey,
   writeFrontmatterProperty,
   hasFrontmatterProperty
@@ -65,7 +72,6 @@ import {
   DEFAULT_NOTE_TYPE_IDENTIFIERS,
   type NoteTypeIdentifierSettings,
   frontmatterMatchesIdentifier,
-  identifierFrontmatterValue,
   normalizeNoteTypeIdentifiers
 } from "./NoteTypeIdentifier";
 import {
@@ -84,15 +90,7 @@ export interface GraphTabGraphReturn {
   selection: GraphTabSelection;
   layout: ReturnType<GraphEngine["captureGraphTabLayout"]>;
 }
-const DEFAULT_GRAPH_SETTINGS: GraphSimulationSettings = {
-  repulsionStrength: 4000,
-  centerStrength: 0,
-  nodeRadius: 6,
-  nodeConnectionSizeMultiplier: 1,
-  nearRestVelocityThreshold: 0.08,
-  restVelocityThreshold: 0.015,
-  textFadeThreshold: 97
-};
+const DEFAULT_GRAPH_SETTINGS = graphDefaults;
 const DEFAULT_BADGE_FAR_VIEW_THRESHOLD = 0.55;
 const DEFAULT_LAYOUT_ID = FORCE_GRAPH_LAYOUT_ID;
 const DEFAULT_NODE_DRAG_HOLD_DURATION_MS = 180;
@@ -104,21 +102,17 @@ export interface GraphImageExportRequest {
   backgroundColor?: string | null;
 }
 
-interface GroupRule {
-  property: string;
-  operator: "equals" | "contains" | "exists";
-  value?: string;
-  color: string;
-  colorExplicit?: boolean;
-  icon?: string;
-  iconSourcePath?: string;
-}
+// Order asynchronous ownership checks across tabs of the same document.
+const lensChecks = new WeakMap<TFile, Promise<void>>();
 
-export class BasesGraphView extends FileView {
+export class BasesGraphView extends EditableFileView {
   private cutDirtyOwners = new Set<string>();
   private graphTabMode = false;
+  private nativeTitleReady = false;
   graphTabProblem = "";
   private graphTabSourceAction?: HTMLElement;
+  private ganttAction?: HTMLElement;
+  private linkTypesAction?: { owner: TFile; path: string; button: HTMLElement };
   private graphTabModeAction?: HTMLElement;
   private graphTabStatus?: HTMLElement;
   private graphTabHydratedPath: string | null = null;
@@ -141,9 +135,10 @@ export class BasesGraphView extends FileView {
   private isFileMode = false;
   private fileModeRootFiles: TFile[] = [];
   private fileModeFilterFiles: TFile[] = [];
-  private fileModeActiveLinkTypeFiles: TFile[] = [];
-  private fileModeActiveOverlayLinkTypeFiles: TFile[] = [];
   private fileModeActiveGroupFiles: TFile[] = [];
+  private projectMembership: ProjectMembership | null = null;
+  private loadRequest?: object;
+  private refreshRequest?: object;
   private connectedBaseFilterResult: ConnectedBaseFilterResult | null = null;
   private lastConnectedBaseFilterMessage: string | null = null;
   private graphState: O3GraphState | null = null;
@@ -162,8 +157,6 @@ export class BasesGraphView extends FileView {
   private activeRootNodeProperties: string[] = [];
   private graphLensFocusOwnerPath: string | null = null;
   private currentGraphFiles: TFile[] = [];
-  private groupRegistry: Map<string, O3GraphGroup> = new Map();
-  private activeGroups: O3GraphGroup[] = [];
   private dependencyWatcher = new O3GraphDependencyWatcher();
   // GraphModel will later support incremental updates
   // (node metadata updates, edge updates, grouping updates)
@@ -181,7 +174,6 @@ export class BasesGraphView extends FileView {
   private linkTypeSemantics: Record<string, "link" | "parent"> = {};
   private linkTypePhysics: Record<string, LinkTypePhysicsConfig> = {};
   private groupingRules: GroupRule[] = [];
-  private availableGroupingProperties: string[] = [];
   private nodeMetadataCache = new Map<string, Record<string, unknown>>();
   private pendingMetadataDiffSnapshots = new Map<string, Record<string, unknown>>();
   private nodeLinkCache = new Map<string, string[]>();
@@ -213,9 +205,9 @@ export class BasesGraphView extends FileView {
   private hasRuntimeGraphSettingsChanges = false;
   private hasRuntimeHideNodesSettingChanges = false;
   private hasHydratedPersistedState = false;
+  private pendingNavigation?: () => Promise<void>;
+  private navigationWrite?: Promise<void>;
   private viewportPersistTimer: number | null = null;
-  private groupingPersistTimer: number | null = null;
-  private pendingGroupingWrite: (() => Promise<void>) | null = null;
   private embeddedGraphStateWriteQueue: Promise<void> = Promise.resolve();
   private reportedEphemeralLensOwners = new Set<string>();
   private badgeFarViewThresholdWriteTimer: number | null = null;
@@ -232,20 +224,17 @@ export class BasesGraphView extends FileView {
   private sourceDebugEnabled = true;
   private metadataDebounceTimers = new Map<string, number>();
   private metadataDebounceDelay = 200;
-  private hasMigratedLegacyLinkTypeMode = false;
+  private ownerRead?: object;
+  private incompleteExpansionStore?: O3GraphDocumentStore;
   private pendingReloadAfterInitialize = false;
   private graphHydrationTimer: number | null = null;
   private graphHydrationToken = 0;
   private readonly graphStartupHydrationDelayMs = 450;
   private graphOpenRetryTimer: number | null = null;
   private graphOpenRetryCount = 0;
-  private headerMenuTarget: HTMLElement | null = null;
-  private onHeaderMenuClickBound = (event: MouseEvent) => this.onHeaderMenuClick(event);
-  private onHeaderMenuContextMenuBound = (event: MouseEvent) => this.onHeaderMenuClick(event);
   private onBeforeUnloadBound = () => {
-    void this.flushGroupingStateWrite();
     this.isClosingOrUnloadingGraphView = true;
-    this.cancelPendingViewportStateWrite();
+    void this.flushPendingViewportStateWrite();
     this.persistLinkTypesToConfig(true);
     this.persistLinkTypeSemanticsToConfig(true);
     this.persistLinkTypePhysicsToConfig(true);
@@ -266,7 +255,7 @@ export class BasesGraphView extends FileView {
     private defaultNodeLimit = 200,
     private defaultSourceLimit = 5000,
     private defaultRootNodeProperties: string[] = [],
-    private defaultActiveGroups: string[] = [],
+    private defaultActiveStyleRules: string[] = [],
     private defaultVisibleLinkTypes: string[] = [],
     private defaultAutoExpandDroppedLinkTypes = true,
     private linkTypeFolder = "O3/LinkTypes",
@@ -278,7 +267,7 @@ export class BasesGraphView extends FileView {
     private nearestActiveLinkedNodeMaxHops = 8,
     private nearestActiveLinkedNodeMaxVisited = 1000,
     private showAllLinkTypeBadgesKey = "b",
-    private freezeGraphKey = "f",
+    private freezeGraphKey = defaultFreeze,
     private subnodeOpacityPercent = 78,
     private iconOpacityPercent = 100,
     private graphPropertyKeys: GraphPropertyKeys = DEFAULT_GRAPH_PROPERTY_KEYS,
@@ -290,7 +279,10 @@ export class BasesGraphView extends FileView {
     private defaultBadgeFarViewThreshold = DEFAULT_BADGE_FAR_VIEW_THRESHOLD,
     private badgeInput?: GraphBadgeInputIntegration,
     private nodeCutHost?: ObsidianGraphNodeCutHost,
-    private graphTabs?: ObsidianGraphTabController
+    private graphTabs?: ObsidianGraphTabController,
+    private defaultLenses?: import("./DefaultLenses").DefaultLenses,
+    private scheduleDefaults?: () => string[] | undefined,
+    private definitionSettings?: () => { groupFolder: string; styleRuleFolder: string; groupTypeAssignmentKey: string }
   ) {
     super(leaf);
     this.defaultBadgeFarViewThreshold = this.normalizeBadgeFarViewThreshold(this.defaultBadgeFarViewThreshold);
@@ -335,6 +327,7 @@ export class BasesGraphView extends FileView {
       initialSelectedLinkTypes: this.selectedLinkTypes,
       onSelectedLinkTypesChange: (types) => {
         if (this.isFileMode) {
+          if (this.graphNotePersistenceEnabled) return;
           this.selectedLinkTypes = [];
           this.viewStateModel = { ...this.viewStateModel, activeLinkTypes: [] };
           this.debug("onSelectedLinkTypesChange:file-mode-ignored", {
@@ -368,14 +361,6 @@ export class BasesGraphView extends FileView {
         this.hasRuntimeLinkTypePhysicsChanges = true;
         this.persistStateToLocalStorage();
         this.persistLinkTypePhysicsToConfig();
-      },
-      initialGroupingRules: this.groupingRules,
-      initialGroupingProperties: this.availableGroupingProperties,
-      onGroupingRulesChange: (rules: EngineGroupingRule[]) => {
-        this.groupingRules = this.normalizeGroupingRules(rules);
-        this.updateRelevantProperties();
-        this.persistStateToLocalStorage();
-        this.scheduleGroupingStateWrite();
       },
       groupingEvaluator: (nodePath) => this.evaluateGrouping(nodePath),
       groupingStyleEvaluator: (nodePath) => this.evaluateGroupingStyle(nodePath),
@@ -448,7 +433,7 @@ export class BasesGraphView extends FileView {
       onNodeOpen: (request) => {
         return new ObsidianGraphNodeOpenHandler(this.app, {
           sourceLeaf: this.leaf,
-          isGraphCapable: (path) => this.isGraphNotePath(path),
+          isGraphCapable: (path) => this.isGraphCapablePath(path),
           openGraphInLeaf: (leaf, path) => leaf.setViewState({
             type: BASES_GRAPH_VIEW,
             state: { file: path },
@@ -462,6 +447,15 @@ export class BasesGraphView extends FileView {
         return this.zoomIntoNode(request.path);
       },
       getMembershipOwnerPath: () => this.file?.path ?? "",
+      projectBadges: () => this.graphNotePersistenceEnabled
+        ? (this.projectSelection?.owner === this.file ? this.projectSelection?.badges ?? [] : [])
+        : undefined,
+      lensDefinitions: () => [...this.linkTypeRegistry.values()],
+      lensSettings: () => ({
+        graphPropertyKeys: this.graphPropertyKeys, noteTypeIdentifiers: this.noteTypeIdentifiers,
+        groupPropertyKeys: this.groupPropertyKeys, linkTypePropertyKeys: this.linkTypePropertyKeys, ...this.definitionSettings?.(),
+        defaultGanttSchedules: this.scheduleDefaults?.()
+      }),
       onCutSelectedNodes: selection => this.cutSelectedNodesToClipboard(selection),
       canCutSelectedNodes: selection => this.canCutSelectedNodes(selection),
       onCopySelectedNodeLinks: async () => {
@@ -485,7 +479,7 @@ export class BasesGraphView extends FileView {
           payload.ownerGraphPath
         );
       },
-      onEmbeddedGraphExpansionChanged: (originNodeId, graphPath, expanded, ownerGraphPath, lens, parentChain, linkTypeId, instanceId) => {
+      onEmbeddedGraphExpansionChanged: (originNodeId, graphPath, expanded, ownerGraphPath, lens, parentChain, linkTypeId, instanceId, geometryOnly) => {
         void this.handleEmbeddedGraphExpansionChanged(
           originNodeId,
           graphPath,
@@ -494,14 +488,15 @@ export class BasesGraphView extends FileView {
           lens,
           parentChain,
           linkTypeId,
-          instanceId
+          instanceId,
+          geometryOnly
         );
       },
       onEmbeddedNodePositionChanged: (payload) => {
         return this.persistEmbeddedGraphRuntime(payload.ownerGraphPath, payload.instanceId, "node-position");
       },
-      onEmbeddedGraphRuntimeChanged: (ownerGraphPath, instanceId, reason) => {
-        return this.persistEmbeddedGraphRuntime(ownerGraphPath, instanceId, reason ?? "badge-expansion");
+      onEmbeddedGraphRuntimeChanged: (ownerGraphPath, instanceId, reason, current) => {
+        return this.persistEmbeddedGraphRuntime(ownerGraphPath, instanceId, reason ?? "badge-expansion", current);
       },
       onGraphRuntimeChanged: () => {
         return this.writeGraphState("badge-expansion");
@@ -509,17 +504,10 @@ export class BasesGraphView extends FileView {
       onEmbeddedRootRemoveRequested: (payload) => {
         return this.removeEmbeddedRootNode(payload.ownerGraphPath, payload.sourcePath);
       },
-      onBadgeExpansionToggled: (sourceNodeId, sourcePath, linkType, expanded, expansionId, parentExpansionId) => {
-        if (!this.graphState) return;
-        const changed = this.graphState.setExpansionStatus(
-          sourceNodeId,
-          sourcePath,
-          linkType,
-          expanded,
-          parentExpansionId
-        );
-        if (!changed) return;
-        void this.writeGraphState("badge-expansion");
+      onBadgeExpansionToggled: (sourceNodeId, _sourcePath, linkType, expanded, _key, _parent, chain, current) => {
+        return this.writeGraphState("badge-expansion", {
+          nodeId: sourceNodeId, property: linkType.trim().toLowerCase(), expanded, chain
+        }, current);
       },
       disableDefaultLinkTypeList: true,
       initialLinkTypeMenuSize: this.linkTypeMenuSize,
@@ -581,9 +569,13 @@ export class BasesGraphView extends FileView {
     if (this.badgeFarViewThresholdWriteTimer !== null) {
       window.clearTimeout(this.badgeFarViewThresholdWriteTimer);
     }
+    const owner = this.file;
+    const path = owner.path;
     this.badgeFarViewThresholdWriteTimer = window.setTimeout(() => {
       this.badgeFarViewThresholdWriteTimer = null;
-      void this.writeBadgeFarViewThresholdOverride(normalized);
+      if (this.file === owner && owner.path === path && !this.linkTypesAction) {
+        void this.writeBadgeFarViewThresholdOverride(normalized);
+      }
     }, 300);
   }
 
@@ -600,7 +592,7 @@ export class BasesGraphView extends FileView {
         );
       });
     } catch (error) {
-      console.error("[GraphView] Failed to persist badge far-view threshold:", error);
+      console.error("[GraphView] Failed to persist badge far-view threshold:");
     }
   }
 
@@ -651,6 +643,10 @@ export class BasesGraphView extends FileView {
     this.engine.setFreezeGraphKey(normalized);
   }
 
+  refreshGanttLenses() {
+    this.engine.refreshGanttLenses();
+  }
+
   setGraphPropertyKeys(keys: Partial<GraphPropertyKeys>): void {
     this.graphPropertyKeys = normalizeGraphPropertyKeys(keys);
     this.engine.setGraphPropertyKeys(this.graphPropertyKeys);
@@ -662,11 +658,11 @@ export class BasesGraphView extends FileView {
 
   setGraphCapableNoteDefaults(
     rootNodeProperties: string[],
-    activeGroups: string[],
+    styleRules: string[],
     visibleLinkTypes: string[]
   ): void {
     this.defaultRootNodeProperties = Array.from(new Set((rootNodeProperties ?? []).map((value) => String(value ?? "").trim()).filter(Boolean)));
-    this.defaultActiveGroups = Array.from(new Set((activeGroups ?? []).map((value) => String(value ?? "").trim()).filter(Boolean)));
+    this.defaultActiveStyleRules = Array.from(new Set((styleRules ?? []).map((value) => String(value ?? "").trim()).filter(Boolean)));
     this.defaultVisibleLinkTypes = Array.from(new Set((visibleLinkTypes ?? []).map((value) => String(value ?? "").trim()).filter(Boolean)));
     this.updateRelevantProperties();
     if (this.file) {
@@ -835,7 +831,7 @@ export class BasesGraphView extends FileView {
       if (!state) continue;
       if (item.graphPath === owner) {
         state.migrateToCurrentLayout(item.snapshots);
-      } else if (!state.setEmbeddedGraphSnapshots(item.originNodeId, item.graphPath, item.snapshots, item.parentChain, true)) {
+      } else if (!state.setEmbeddedGraphSnapshots(item.originNodeId, item.graphPath, item.snapshots, item.parentChain, true, item.originSourcePath)) {
         continue;
       }
       this.cutDirtyOwners.add(owner);
@@ -858,7 +854,8 @@ export class BasesGraphView extends FileView {
       try {
         const wrote = await store.writeState(state, { reason: "note-truth-reconciliation", requireExistingBlock: true,
           forceEmptyOverwrite: state.toRuntimeNodeSnapshots().length === 0 });
-        const unchanged = !wrote && JSON.stringify((await store.readState({ cached: false })).toPersistedState()) === JSON.stringify(state.toPersistedState());
+        const unchanged = !wrote && JSON.stringify({ ...(await store.readState({ cached: false })).toPersistedState(), viewport: undefined })
+            === JSON.stringify({ ...state.toPersistedState(), viewport: undefined });
         if (wrote || unchanged) savedOwners.add(owner);
         else failures.push(owner);
       } catch {
@@ -872,7 +869,7 @@ export class BasesGraphView extends FileView {
   private async zoomIntoNode(pathRaw: string): Promise<void> {
     const path = String(pathRaw ?? "").trim();
     const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile) || !this.isGraphNotePath(file.path)) {
+    if (!(file instanceof TFile) || !this.isGraphCapablePath(file.path)) {
       new Notice("This note is not recognized as a NosyGraph-capable note.");
       return;
     }
@@ -903,7 +900,7 @@ export class BasesGraphView extends FileView {
     const { destination } = result;
     if (!destination || this.isClosingOrUnloadingGraphView) return;
     if (destination.lensDefinitionId) {
-      this.engine.refreshAfterEnclosingLensMembership(destination);
+      this.engine.refreshAfterEnclosingLensMembership(destination, result.changedFilePaths);
       return;
     }
     for (const path of result.changedFilePaths) {
@@ -960,7 +957,7 @@ export class BasesGraphView extends FileView {
   }
 
   isGraphCapablePath(path: string): boolean {
-    return this.isGraphNotePath(path);
+    return this.isGraphNotePath(path, true);
   }
 
   getFile(): TFile | null {
@@ -969,7 +966,6 @@ export class BasesGraphView extends FileView {
 
   async setState(state: unknown, result: ViewStateResult) {
     await this.embeddedGraphStateWriteQueue;
-    await this.flushGroupingStateWrite();
     const inputState = state && typeof state === "object"
       ? state as Record<string, unknown>
       : {};
@@ -994,6 +990,11 @@ export class BasesGraphView extends FileView {
     };
 
     const previousLoadedPath = this.file?.path ?? "";
+    if (this.graphTabProblem) this.clearLinkTypesAction();
+    if (previousLoadedPath !== resolvedFilePath) {
+      this.clearLinkTypesAction();
+      await this.flushPendingViewportStateWrite();
+    }
     await super.setState(normalizedState, result);
     if (controlled) result.history = false;
     this.filePath = resolvedFilePath || null;
@@ -1004,6 +1005,7 @@ export class BasesGraphView extends FileView {
       this.file = null;
     }
 
+    await this.ensureNativeTitle();
     this.refreshLeafHeader();
     this.syncGraphTabActions();
     this.publishGraphTabSelection();
@@ -1019,6 +1021,7 @@ export class BasesGraphView extends FileView {
         this.fileModeFilterFiles = [];
         this.currentGraphFiles = [];
         this.connectedBaseFilterResult = null;
+        this.projectMembership = null;
       }
       this.scheduleGraphHydration("set-state");
     } else if (this.file) {
@@ -1026,19 +1029,30 @@ export class BasesGraphView extends FileView {
     }
   }
 
+  // onOpen precedes setState. Wait for the mode so a source-following
+  // Graph Tab never submits its prefixed label as a filename.
+  private async ensureNativeTitle(): Promise<void> {
+    if (this.nativeTitleReady || this.graphTabMode || !this.file || this.isClosingOrUnloadingGraphView) return;
+    this.nativeTitleReady = true;
+    await super.onOpen();
+  }
+
   async onLoadFile(file: TFile): Promise<void> {
+    if (this.linkTypesAction && this.linkTypesAction.owner !== file) this.clearLinkTypesAction();
+    await this.flushPendingViewportStateWrite();
     await this.embeddedGraphStateWriteQueue;
-    await this.flushGroupingStateWrite();
     const previousLoadedPath = this.file?.path ?? this.filePath ?? "";
     this.file = file;
     this.filePath = file.path;
     this.isClosingOrUnloadingGraphView = false;
+    await this.ensureNativeTitle();
     this.refreshLeafHeader();
     if (previousLoadedPath && previousLoadedPath !== file.path) {
       this.fileModeRootFiles = [];
       this.fileModeFilterFiles = [];
       this.currentGraphFiles = [];
       this.connectedBaseFilterResult = null;
+      this.projectMembership = null;
     }
     this.publishGraphTabSelection();
     if (this.initialized) {
@@ -1049,18 +1063,20 @@ export class BasesGraphView extends FileView {
   }
 
   async onUnloadFile(file: TFile): Promise<void> {
+    if (this.linkTypesAction?.owner === file) this.clearLinkTypesAction();
+    await this.flushPendingViewportStateWrite();
     await this.embeddedGraphStateWriteQueue;
-    await this.flushGroupingStateWrite();
     if (this.file?.path === file.path) {
       this.isClosingOrUnloadingGraphView = true;
-      this.cancelPendingViewportStateWrite();
       this.filePath = file.path;
     }
   }
 
   async onRename(file: TFile): Promise<void> {
-    if (!this.file || this.file.path !== file.path) return;
-    this.file = file;
+    if (this.linkDialog?.owner === file) this.linkDialog.close();
+    if (this.file !== file) return;
+    await super.onRename(file);
+    if (this.file !== file) return;
     this.filePath = file.path;
     this.refreshLeafHeader();
     this.publishGraphTabSelection();
@@ -1073,6 +1089,7 @@ export class BasesGraphView extends FileView {
     this.isClosingOrUnloadingGraphView = false;
     this.syncGraphTabActions();
     await this.loadLinkTypeRegistry();
+    if (this.isClosingOrUnloadingGraphView) return;
     this.mountViewShell();
     if (this.graphTabs) {
       this.stopGraphTabObservation = this.engine.observeGraphTab(() => this.publishGraphTabSelection(true), () => {
@@ -1085,7 +1102,6 @@ export class BasesGraphView extends FileView {
       this.publishGraphTabSelection();
       this.graphTabs.refresh();
     }
-    this.installHeaderFileMenuHandlers();
     this.attachResizeObserver();
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -1095,11 +1111,12 @@ export class BasesGraphView extends FileView {
   }
 
   async onClose(): Promise<void> {
+    this.clearLinkTypesAction();
+    this.isClosingOrUnloadingGraphView = true;
+    await this.flushPendingViewportStateWrite();
     this.stopGraphTabObserver();
     this.graphHydrationToken += 1;
     await this.embeddedGraphStateWriteQueue;
-    await this.flushGroupingStateWrite();
-    this.isClosingOrUnloadingGraphView = true;
     for (const timer of this.metadataDebounceTimers.values()) {
       window.clearTimeout(timer);
     }
@@ -1107,10 +1124,6 @@ export class BasesGraphView extends FileView {
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
-    }
-    if (this.viewportPersistTimer !== null) {
-      window.clearTimeout(this.viewportPersistTimer);
-      this.viewportPersistTimer = null;
     }
     if (this.badgeFarViewThresholdWriteTimer !== null) {
       window.clearTimeout(this.badgeFarViewThresholdWriteTimer);
@@ -1130,7 +1143,6 @@ export class BasesGraphView extends FileView {
     }
     this.viewContainer.removeEventListener("dragover", this.onGraphDragOverBound);
     this.viewContainer.removeEventListener("drop", this.onGraphDropBound);
-    this.uninstallHeaderFileMenuHandlers();
     this.graphTabs?.refresh();
   }
 
@@ -1143,10 +1155,16 @@ export class BasesGraphView extends FileView {
 
   private syncGraphTabActions(): void {
     if (this.graphTabMode && this.graphTabs) {
+      this.ganttAction?.remove();
+      this.ganttAction = undefined;
       this.graphTabModeAction?.remove();
       this.graphTabModeAction = undefined;
       if (!this.graphTabSourceAction) this.graphTabSourceAction = this.graphTabs.addHeaderActions(this, "graph");
     } else if (!this.graphTabModeAction) {
+      this.ganttAction = this.addAction("chart-gantt", "Open as Gantt", () => {
+        if (this.leaf.view !== this || this.graphTabMode || !this.file || this.graphTabs?.isGraphTab(this.leaf)) return;
+        void this.leaf.setViewState({ type: "nosygraph-gantt", state: { file: this.file.path }, active: true }, false);
+      });
       this.graphTabModeAction = this.addAction("document", "Open as Markdown", this.onSwitchToMarkdownActionBound);
     }
   }
@@ -1215,7 +1233,6 @@ export class BasesGraphView extends FileView {
       const linkTypeSourceFiles = graphFiles;
       this.refreshGroupingMetadataCache(graphFiles);
       this.refreshNodeLinkCache(graphFiles);
-      this.engine.setGroupingPropertyOptions(this.availableGroupingProperties);
 
       const modelNodes = graphFiles.map((file) => ({
         id: file.path,
@@ -1261,7 +1278,7 @@ export class BasesGraphView extends FileView {
           connectedBaseFilterSource: this.connectedBaseFilterResult?.source ?? "none"
         }
       });
-      this.engine.setGroupingRules(this.groupingRules);
+      this.engine.refreshGroupStyles();
       this.replayPersistedBadgeExpansions();
       this.highlightActiveNode(this.app.workspace.getActiveFile()?.path ?? null);
       this.replayExpandedParents();
@@ -1278,7 +1295,6 @@ export class BasesGraphView extends FileView {
 
   onunload() {
     this.stopGraphTabObserver();
-    void this.flushGroupingStateWrite();
     this.isClosingOrUnloadingGraphView = true;
     this.debug("onunload", {
       selectedLinkTypes: this.selectedLinkTypes
@@ -1289,7 +1305,7 @@ export class BasesGraphView extends FileView {
     this.persistLinkTypePhysicsToConfig(true);
     this.persistExpandedParentsToConfig(true);
     this.persistGraphSettingsToConfig(true);
-    this.cancelPendingViewportStateWrite();
+    void this.flushPendingViewportStateWrite();
     window.removeEventListener("beforeunload", this.onBeforeUnloadBound);
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -1337,7 +1353,7 @@ export class BasesGraphView extends FileView {
   }
 
   private initializeGraphAfterLayout(): void {
-    if (!this.viewContainer.isConnected) return;
+    if (this.isClosingOrUnloadingGraphView || !this.viewContainer.isConnected) return;
 
     const width = this.viewContainer.clientWidth;
     const height = this.viewContainer.clientHeight;
@@ -1498,77 +1514,18 @@ export class BasesGraphView extends FileView {
   private async loadLinkTypeRegistry(): Promise<void> {
     this.linkTypeRegistry.clear();
     await this.globalLinkTypeRegistry.load();
-    if (!this.hasMigratedLegacyLinkTypeMode) {
-      await this.migrateLegacyLinkTypesToForceBased();
-      await this.globalLinkTypeRegistry.load();
-      this.hasMigratedLegacyLinkTypeMode = true;
-    }
     for (const linkType of this.globalLinkTypeRegistry.getAll()) {
       this.linkTypeRegistry.set(linkType.file.path, linkType);
     }
 
   }
 
-  private async migrateLegacyLinkTypesToForceBased(): Promise<void> {
-    const linkTypes = this.globalLinkTypeRegistry.getAll();
-    for (const linkType of linkTypes) {
-      const file = linkType.file;
-      if (!(file instanceof TFile)) continue;
-
-      const cache = this.app.metadataCache.getFileCache(file);
-      const fm = cache?.frontmatter as Record<string, unknown> | undefined;
-      if (!frontmatterMatchesIdentifier(fm, this.noteTypeIdentifiers.linkType)) continue;
-      const configuredMode = fm ? this.readLinkTypeFrontmatterProperty(fm, "linkType") : undefined;
-      if (typeof configuredMode === "string" && configuredMode.trim().length > 0) continue;
-
-      try {
-        const content = await this.app.vault.read(file);
-        const { frontmatter, body, hasFrontmatter, eol } = this.parseFrontmatter(content);
-        this.writeLinkTypeFrontmatterProperty(frontmatter, "linkType", "Force Based");
-        if (!Number.isFinite(Number(this.readLinkTypeFrontmatterProperty(frontmatter, "linkForce")))) {
-          this.writeLinkTypeFrontmatterProperty(frontmatter, "linkForce", 0.01);
-        }
-        if (!Number.isFinite(Number(this.readLinkTypeFrontmatterProperty(frontmatter, "linkDistance")))) {
-          this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDistance", 120);
-        }
-        this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDirection");
-        this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkYAxis");
-        this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkXAxis");
-        const updated = this.serializeFrontmatter(frontmatter, body, { hasFrontmatter, eol });
-        if (updated !== content) {
-          await this.app.vault.modify(file, updated);
-        }
-      } catch (error) {
-        console.error("[GraphView] Failed to migrate legacy LinkType:", file.path, error);
-      }
-    }
-  }
-
-  private loadGroupRegistry(graphFiles: TFile[] = this.currentGraphFiles, activeGroupValues?: unknown) {
-    this.groupRegistry.clear();
-    const configuredGroupFolder = this.normalizeFolderPath(String(this.config?.get("groupFolder") ?? ""));
-    const discoveredFiles = configuredGroupFolder
-      ? this.app.vault
-          .getFiles()
-          .filter((file) => file instanceof TFile && file.extension === "md")
-          .filter((file) => this.isPathInFolder(file.path, configuredGroupFolder))
-      : [...graphFiles];
-    const files = this.mergeGraphFiles(
-      discoveredFiles,
-      resolveWikiLinkArray(this.app, activeGroupValues ?? [])
-    );
-
-    for (const file of files) {
-      const cache = this.app.metadataCache.getFileCache(file);
-      const fm = cache?.frontmatter;
-      if (!fm) continue;
-
-      if (frontmatterMatchesIdentifier(fm as Record<string, unknown>, this.noteTypeIdentifiers.group)) {
-        const group = new O3GraphGroup(file, fm, this.groupPropertyKeys);
-        this.groupRegistry.set(file.path, group);
-      }
-    }
-
+  private loadActiveGroups(raw: unknown) {
+    const { files, rules } = loadStyleRules(this.app, this.file?.path ?? "", raw, {
+      noteTypeIdentifiers: this.noteTypeIdentifiers, groupPropertyKeys: this.groupPropertyKeys
+    });
+    this.fileModeActiveGroupFiles = files;
+    this.groupingRules = rules;
   }
 
   private async loadGraphFile(isCurrent: () => boolean): Promise<Record<string, unknown>> {
@@ -1579,19 +1536,23 @@ export class BasesGraphView extends FileView {
     if (!isCurrent()) return {};
     this.graphNotePersistenceEnabled = frontmatterMatchesIdentifier(
       fm,
-      this.noteTypeIdentifiers.graph
+      this.noteTypeIdentifiers.graph, this.app, file.path
     );
-    this.isFileMode = this.isGraphFrontmatterExpandable(file, fm);
+    this.isFileMode = this.isGraphFrontmatterExpandable(file, fm, true);
 
     if (this.isFileMode) {
+      const keepCamera = this.graphState?.file === file;
       const documentStore = new O3GraphDocumentStore(this.app, file, this.graphPropertyKeys);
       this.graphDocumentStore = documentStore;
       documentStore.beginHydration();
       try {
         const graphState = await documentStore.readState({ cached: false });
         if (!isCurrent()) return {};
+        if (keepCamera) graphState.state.viewport = this.engine.getViewportSnapshot();
         this.graphState = graphState;
-        this.graphSettings = documentStore.readSimulationSettings(this.graphSettings);
+        this.graphSettings = this.graphNotePersistenceEnabled
+          ? O3GraphStateStore.normalizeSimulationSettings(fm, graphDefaults, this.graphPropertyKeys)
+          : documentStore.readSimulationSettings(this.graphSettings);
         this.engine.setSimulationSettings(this.graphSettings);
         this.linkTypeMenuSize = this.readLinkTypeMenuSizeFromGraphState(this.graphState.state);
       } finally {
@@ -1607,18 +1568,24 @@ export class BasesGraphView extends FileView {
     return fm;
   }
 
-  private isGraphNotePath(pathRaw: string): boolean {
+  private isGraphNotePath(pathRaw: string, includeDefaults = false): boolean {
     const path = String(pathRaw ?? "").trim();
     if (!path) return false;
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) return false;
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
-    return this.isGraphFrontmatterExpandable(file, (frontmatter ?? {}) as Record<string, unknown>);
+    return this.isGraphFrontmatterExpandable(file, (frontmatter ?? {}) as Record<string, unknown>, includeDefaults);
   }
 
-  private isGraphFrontmatterExpandable(file: TFile, frontmatter: Record<string, unknown>): boolean {
+  // Only top-level navigation and file loading use Default Lenses. Nested expansion
+  // keeps its own explicit definition and must not traverse defaults recursively.
+  private isGraphFrontmatterExpandable(file: TFile, frontmatter: Record<string, unknown>, includeDefaults = false): boolean {
     return isObsidianGraphCapable(this.app, file, frontmatter, this.graphPropertyKeys,
-      this.defaultRootNodeProperties, this.noteTypeIdentifiers.graph);
+      this.defaultRootNodeProperties, this.noteTypeIdentifiers.graph, includeDefaults ? this.defaultLenses : undefined);
+  }
+
+  private persistentOwner(content: string, source = this.file?.path): boolean {
+    return frontmatterMatchesIdentifier(this.parseFrontmatter(content).frontmatter, this.noteTypeIdentifiers.graph, this.app, source);
   }
 
   private async isPersistentGraphNotePath(pathRaw: string): Promise<boolean> {
@@ -1627,7 +1594,7 @@ export class BasesGraphView extends FileView {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) return false;
     const frontmatter = await this.readGraphFrontmatterFromDisk(file);
-    return frontmatterMatchesIdentifier(frontmatter, this.noteTypeIdentifiers.graph);
+    return frontmatterMatchesIdentifier(frontmatter, this.noteTypeIdentifiers.graph, this.app, file.path);
   }
 
   private async loadEmbeddedGraphDefinition(
@@ -1649,7 +1616,7 @@ export class BasesGraphView extends FileView {
     if (!this.isGraphFrontmatterExpandable(file, frontmatter)) return null;
     const targetIsPersistentGraphNote = frontmatterMatchesIdentifier(
       frontmatter,
-      this.noteTypeIdentifiers.graph
+      this.noteTypeIdentifiers.graph, this.app, file.path
     );
     const parentOwnerPath = String(ownerGraphPathRaw ?? this.file?.path ?? "").trim();
     const persistenceOwnerPath = resolveEmbeddedGraphPersistenceOwner({
@@ -1657,7 +1624,7 @@ export class BasesGraphView extends FileView {
       targetIsPersistentGraphNote,
       parentOwnerPath
     });
-    await this.loadReferencedLinkTypesFromGraphFrontmatter(frontmatter);
+    await this.loadReferencedLinkTypesFromGraphFrontmatter(frontmatter, false);
 
     let state = this.embeddedGraphStates.get(graphPath);
     let store = this.embeddedGraphDocumentStores.get(graphPath);
@@ -1687,7 +1654,7 @@ export class BasesGraphView extends FileView {
       ? "explicit" as const
       : (groupColor ? "group" as const : "default" as const);
     const embeddedLinkTypes = await this.resolveActiveLinkTypesFromYaml(frontmatter);
-    const embeddedVisibleLinkTypes = this.resolveVisibleLinkTypesFromYamlWithDefaults(frontmatter, file.path);
+    const embeddedVisibleLinkTypes = this.resolveVisibleLinkTypesFromYaml(frontmatter, file.path);
     const embeddedVisibleLinkTypeDefinitions = this.getVisibleLinkTypeDefinitionsForProperties(embeddedVisibleLinkTypes, embeddedLinkTypes);
     let snapshots = state.toRuntimeNodeSnapshots();
     const rootResolution = this.resolveRootNodeFilesFromGraphFrontmatter(frontmatter, file);
@@ -1825,11 +1792,14 @@ export class BasesGraphView extends FileView {
     lens?: O3GraphEmbeddedLensState,
     parentChain: O3GraphEmbeddedGraphState[] = [],
     linkTypeId?: string,
-    instanceId?: string
+    instanceId?: string,
+    geometryOnly = false
   ): Promise<void> {
     if (isGraphNodeCutActive(this.app)) return;
     if (this.isClosingOrUnloadingGraphView) return;
-    if (this.isHydratingGraphRuntime) return;
+    // Replay expands/collapses directly. Only explicit Lens toggles reach
+    // this callback with a definition and no geometry flag during restore.
+    if (this.isHydratingGraphRuntime && (geometryOnly || !linkTypeId)) return;
     const ownerPath = String(ownerGraphPath ?? this.file?.path ?? "").trim();
     if (!ownerPath) return;
     const ownerState = ownerPath === this.file?.path
@@ -1841,10 +1811,10 @@ export class BasesGraphView extends FileView {
     if (!ownerState || !ownerStore) return;
     // Capture the runtime while this event's Lens still exists. Ownership
     // checks and document writes are asynchronous and must retain event order.
-    const persistenceSnapshot = expanded && instanceId
+    const persistenceSnapshot = expanded && !geometryOnly && instanceId
       ? this.engine.getEmbeddedGraphPersistenceSnapshot(instanceId)
       : null;
-    return this.queueEmbeddedGraphStateWrite(async () => {
+    return this.queueEmbeddedGraphStateWrite(ownerPath, async () => {
       const ownerIsPersistentGraphNote = await this.isPersistentGraphNotePath(ownerPath);
       if (!ownerIsPersistentGraphNote) {
         if (!this.reportedEphemeralLensOwners.has(ownerPath)) {
@@ -1854,6 +1824,7 @@ export class BasesGraphView extends FileView {
         }
         return;
       }
+      if (ownerStore !== (this.file?.path === ownerPath ? this.graphDocumentStore : this.embeddedGraphDocumentStores.get(ownerPath))) return;
       this.reportedEphemeralLensOwners.delete(ownerPath);
       let changed = ownerState.setEmbeddedGraphExpansion(
         originNodeId,
@@ -1872,7 +1843,7 @@ export class BasesGraphView extends FileView {
           persistenceSnapshot.originNodeId,
           persistenceSnapshot.graphPath,
           persistenceSnapshot.snapshots,
-          persistenceSnapshot.parentChain
+          persistenceSnapshot.parentChain, false, persistenceSnapshot.originSourcePath
         ) || changed;
       }
       if (!changed) return;
@@ -1881,7 +1852,44 @@ export class BasesGraphView extends FileView {
       } else {
         this.suppressGraphFileReloadUntil = Date.now() + 2000;
       }
-      const wrote = await ownerStore.writeState(ownerState, { reason: "lens-state" });
+      const owner = this.file;
+      const localLens = owner?.path === ownerPath && linkTypeId && !geometryOnly;
+      let wrote = false;
+      try {
+        wrote = await ownerStore.writeState(ownerState, {
+          reason: "lens-state", geometryOnly, persistent: text => this.persistentOwner(text, ownerPath)
+        });
+      } catch (error) {
+        if (!localLens) throw error;
+        console.error("Could not save Lens");
+      }
+      if (!wrote && localLens && owner) {
+        const current = () => this.file === owner && owner.path === ownerPath && this.graphDocumentStore === ownerStore
+          && !this.isClosingOrUnloadingGraphView && this.app.vault.getAbstractFileByPath(ownerPath) === owner;
+        if (!current()) return;
+        // A no-op can also mean another pane already saved this occurrence.
+        try {
+          const content = await this.app.vault.read(owner);
+          if (!current()) return;
+          const latest = ownerStore.expansionUpdate(content)
+            ?? (ownerState.loadedFromGraphStateBlock && !content.includes("```o3graph")
+              ? undefined : await ownerStore.readState({ cached: false }));
+          if (!current()) return;
+          if (!latest) {
+            new Notice("Lens change was not saved. The Graph block was removed.");
+            await this.reloadFromFile();
+            return;
+          }
+          const chain = [...parentChain, { originNodeId, graphPath, linkTypeId, expanded: true }];
+          if (latest.membershipLenses()(chain) !== expanded) new Notice("Lens change was not saved.");
+          await this.applySharedExpansions(latest);
+        } catch (error) {
+          new Notice("Could not verify Lens change. Check the owner note.");
+          throw error;
+        }
+        return;
+      }
+      if (wrote) ownerState.loadedFromGraphStateBlock = true;
       if (wrote && ownerPath === this.file?.path) {
         this.suppressGraphFileReloadUntil = Date.now() + 1500;
       } else if (wrote) {
@@ -1890,19 +1898,23 @@ export class BasesGraphView extends FileView {
     });
   }
 
-  private queueEmbeddedGraphStateWrite(write: () => Promise<void>): Promise<void> {
+  private queueEmbeddedGraphStateWrite(ownerPath: string, write: () => Promise<void>): Promise<void> {
     if (isGraphNodeCutActive(this.app)) return Promise.resolve();
-    const pending = this.embeddedGraphStateWriteQueue.then(write);
+    const file = this.file;
+    const owner = ownerPath === file?.path ? file : this.app?.vault.getAbstractFileByPath(ownerPath);
+    const pending = Promise.all([this.embeddedGraphStateWriteQueue, owner instanceof TFile && lensChecks.get(owner)])
+      .then(() => { if (file === this.file) return write(); });
     this.embeddedGraphStateWriteQueue = pending.catch((error) => {
-      console.error("Failed to persist Lens state:", error);
+      console.error("Failed to persist Lens state:");
     });
+    if (owner instanceof TFile) lensChecks.set(owner, this.embeddedGraphStateWriteQueue);
     return this.embeddedGraphStateWriteQueue;
   }
 
   private async persistEmbeddedGraphRuntime(
     ownerPathRaw: string,
     instanceId?: string,
-    reason: "badge-expansion" | "node-position" = "node-position"
+    reason: "badge-expansion" | "node-position" = "node-position", current?: () => boolean
   ): Promise<void> {
     if (isGraphNodeCutActive(this.app)) return;
     if (this.isClosingOrUnloadingGraphView) return;
@@ -1924,7 +1936,7 @@ export class BasesGraphView extends FileView {
         ? this.engine.getEmbeddedGraphSnapshotsForInstance(instanceId)
         : this.engine.getEmbeddedGraphSnapshots(ownerPath));
     if (snapshots.length === 0) return;
-    return this.queueEmbeddedGraphStateWrite(async () => {
+    return this.queueEmbeddedGraphStateWrite(ownerPath, async () => {
       const ownerIsPersistentGraphNote = await this.isPersistentGraphNotePath(ownerPath);
       if (!shouldPersistEmbeddedGraphRuntime({
         ownerIsPersistentGraphNote,
@@ -1936,7 +1948,7 @@ export class BasesGraphView extends FileView {
           persistenceSnapshot.originNodeId,
           persistenceSnapshot.graphPath,
           snapshots,
-          persistenceSnapshot.parentChain
+          persistenceSnapshot.parentChain, false, persistenceSnapshot.originSourcePath
         )) return;
       } else {
         state.migrateToCurrentLayout(snapshots);
@@ -1946,7 +1958,11 @@ export class BasesGraphView extends FileView {
       } else {
         this.suppressEmbeddedGraphReloadUntil.set(ownerPath, Date.now() + 2000);
       }
-      const wrote = await store.writeState(state, { reason });
+      const wrote = await store.writeState(state, { reason, current, chainValidation: !!current, persistent: text => this.persistentOwner(text, ownerPath) });
+      if (!wrote && current && store === this.graphDocumentStore) {
+        await this.applySharedExpansions(await store.readState({ cached: false }));
+        return;
+      }
       if (wrote && ownerPath === this.file?.path) {
         this.suppressGraphFileReloadUntil = Date.now() + 1500;
       } else if (wrote) {
@@ -1960,7 +1976,7 @@ export class BasesGraphView extends FileView {
       const content = await this.app.vault.read(file);
       return this.parseFrontmatter(content).frontmatter;
     } catch (error) {
-      console.error("[GraphView] Failed to read graph frontmatter from disk:", file.path, error);
+      console.error("[GraphView] Failed to read graph frontmatter from disk:");
       if (strict) throw error;
       const cache = this.app.metadataCache.getFileCache(file);
       return (cache?.frontmatter ?? {}) as Record<string, unknown>;
@@ -1973,14 +1989,14 @@ export class BasesGraphView extends FileView {
     );
   }
 
-  private async loadReferencedLinkTypesFromGraphFrontmatter(frontmatter: Record<string, unknown>): Promise<void> {
+  private async loadReferencedLinkTypesFromGraphFrontmatter(frontmatter: Record<string, unknown>, standalone = true): Promise<void> {
     const visibleLinkTypeReferences = hasFrontmatterProperty(
       frontmatter,
       this.graphPropertyKeys,
       "visibleLinkTypes"
     )
       ? readFrontmatterPropertyByKey(frontmatter, this.graphPropertyKeys, "visibleLinkTypes") ?? []
-      : this.defaultVisibleLinkTypes;
+      : standalone ? this.defaultVisibleLinkTypes : [];
     const referencedFiles = this.mergeGraphFiles(
       resolveWikiLinkArray(
         this.app,
@@ -2010,62 +2026,7 @@ export class BasesGraphView extends FileView {
 
   private resolveVisibleLinkTypesFromYaml(frontmatter: Record<string, unknown>, ownerPath?: string): string[] {
     const rawValue = readFrontmatterPropertyByKey(frontmatter, this.graphPropertyKeys, "visibleLinkTypes") ?? [];
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const registry = this.globalLinkTypeRegistry.getAll();
-    const add = (raw: unknown): void => {
-      if (raw == null) return;
-      if (Array.isArray(raw)) {
-        for (const item of raw) add(item);
-        return;
-      }
-      if (typeof raw === "object") {
-        const obj = raw as Record<string, unknown>;
-        for (const key of ["property", "key", "name", "value", "path", "link"]) {
-          if (obj[key] !== undefined) {
-            add(obj[key]);
-            return;
-          }
-        }
-        return;
-      }
-      const text = String(raw ?? "").trim();
-      if (!text) return;
-      const parts = this.splitGraphLinkTypeListText(text);
-      for (const part of parts) {
-        const selector = resolveVisibleRelationshipSelector(part, registry, (path) =>
-          (this.app.metadataCache.getFirstLinkpathDest(path, ownerPath ?? this.file?.path ?? "")
-            ?? this.app.metadataCache.getFirstLinkpathDest(path, ""))?.path
-        );
-        const normalized = selector.trim().toLowerCase();
-        if (!normalized || seen.has(normalized)) continue;
-        seen.add(normalized);
-        out.push(normalized);
-      }
-    };
-    add(rawValue);
-    return out;
-  }
-
-  private splitGraphLinkTypeListText(textRaw: string): string[] {
-    const text = String(textRaw ?? "").trim();
-    if (!text) return [];
-    const out: string[] = [];
-    const wikiLinkPattern = /\[\[[^\]]+\]\]/g;
-    let cursor = 0;
-    const addPlain = (plain: string): void => {
-      for (const part of plain.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean)) {
-        out.push(part);
-      }
-    };
-    for (const match of text.matchAll(wikiLinkPattern)) {
-      const index = match.index ?? 0;
-      addPlain(text.slice(cursor, index));
-      out.push(match[0]);
-      cursor = index + match[0].length;
-    }
-    addPlain(text.slice(cursor));
-    return out;
+    return visibleSelectors(this.app, rawValue, this.globalLinkTypeRegistry.getAll(), ownerPath ?? this.file?.path ?? "");
   }
 
   private resolveVisibleLinkTypesFromYamlWithDefaults(frontmatter: Record<string, unknown>, ownerPath?: string): string[] {
@@ -2078,10 +2039,7 @@ export class BasesGraphView extends FileView {
   }
 
   private readActiveGroupsValueWithDefaults(frontmatter: Record<string, unknown>): unknown {
-    if (hasFrontmatterProperty(frontmatter, this.graphPropertyKeys, "activeGroups")) {
-      return readFrontmatterPropertyByKey(frontmatter, this.graphPropertyKeys, "activeGroups") ?? [];
-    }
-    return this.defaultActiveGroups;
+    return readStyleSelection(frontmatter, this.graphPropertyKeys, this.defaultActiveStyleRules);
   }
 
   private shouldAutoExpandDroppedLinkTypes(): boolean {
@@ -2170,58 +2128,14 @@ export class BasesGraphView extends FileView {
     return out;
   }
 
-  private resolveRootNodeFilesFromGraphFrontmatter(frontmatter: Record<string, unknown>, sourceFile = this.file): {
-    files: TFile[];
-    rawValues: unknown[];
-    usesConfiguredProperties: boolean;
-    propertyNames: string[];
-  } {
-    const resolution = resolveEffectiveRootProperties(frontmatter, this.graphPropertyKeys, this.defaultRootNodeProperties);
-    const { usesConfiguredProperties, propertyNames } = resolution;
-    const rawValues: unknown[] = [];
-    const files: TFile[] = [];
-    const seen = new Set<string>();
-
-    const effectiveKeys = !usesConfiguredProperties && resolution.propertyKeys.length ? resolution.propertyKeys : propertyNames;
-    for (const propertyName of effectiveKeys) {
-      const property = String(propertyName ?? "").trim();
-      if (!property) continue;
-      const rawValue = usesConfiguredProperties || resolution.propertyKeys.length
-        ? readFrontmatterProperty(frontmatter, property)
-        : readFrontmatterPropertyByKey(frontmatter, this.graphPropertyKeys, "rootNodes");
-      rawValues.push(rawValue);
-      if (property.toLowerCase() === NONE_LINK_TYPE.toLowerCase()) {
-        for (const file of this.resolveBodyLinkFiles(sourceFile)) {
-          if (seen.has(file.path)) continue;
-          seen.add(file.path);
-          files.push(file);
-        }
-        continue;
-      }
-      for (const file of resolveGraphPropertyFiles(this.app, rawValue, sourceFile?.path ?? "")) {
-        if (seen.has(file.path)) continue;
-        seen.add(file.path);
-        files.push(file);
-      }
-    }
-
-    return {
-      files,
-      rawValues,
-      usesConfiguredProperties,
-      propertyNames
-    };
-  }
-
-  private getRootNodePropertyNamesForFile(file: TFile): string[] {
-    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
-    return resolveEffectiveRootProperties(frontmatter, this.graphPropertyKeys, this.defaultRootNodeProperties).propertyNames;
+  private resolveRootNodeFilesFromGraphFrontmatter(frontmatter: Record<string, unknown>, sourceFile = this.file) {
+    return resolveDirectRoots(this.app, sourceFile, frontmatter, this.graphPropertyKeys, this.defaultRootNodeProperties, () => this.resolveBodyLinkFiles(sourceFile));
   }
 
   private resolveRootNodeTargetsFromGraphFrontmatter(
     frontmatter: Record<string, unknown>,
     sourceFile: TFile,
-    resolved?: ReturnType<GraphView["resolveRootNodeFilesFromGraphFrontmatter"]>
+    resolved?: ReturnType<typeof resolveDirectRoots>
   ): Array<{ path: string; label: string }> {
     const rootResolution = resolved ?? this.resolveRootNodeFilesFromGraphFrontmatter(frontmatter, sourceFile);
     const out: Array<{ path: string; label: string }> = [];
@@ -2265,53 +2179,8 @@ export class BasesGraphView extends FileView {
     return path.split("/").pop()?.replace(/\.md$/i, "") || path;
   }
 
-  private collectRootNodePropertyNames(value: unknown): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const add = (raw: unknown): void => {
-      if (raw == null) return;
-      if (Array.isArray(raw)) {
-        for (const item of raw) add(item);
-        return;
-      }
-      if (typeof raw === "object") {
-        const obj = raw as Record<string, unknown>;
-        for (const key of ["property", "name", "key", "value", "path", "link"]) {
-          if (obj[key] !== undefined) {
-            add(obj[key]);
-            return;
-          }
-        }
-        return;
-      }
-      const property = String(raw ?? "").trim();
-      const parts = property.split(/[\s,;]+/).map((part) => part.trim()).filter(Boolean);
-      for (const part of parts.length > 0 ? parts : [property]) {
-        const normalized = part.toLowerCase();
-        if (!part || seen.has(normalized)) continue;
-        seen.add(normalized);
-        out.push(part);
-      }
-    };
-    add(value);
-    return out;
-  }
-
   private resolveBodyLinkFiles(sourceFile: TFile | null): TFile[] {
-    if (!(sourceFile instanceof TFile)) return [];
-    const cache = this.app.metadataCache.getFileCache(sourceFile);
-    const links = Array.isArray(cache?.links) ? cache.links : [];
-    const files: TFile[] = [];
-    const seen = new Set<string>();
-    for (const link of links) {
-      const linkText = String((link as Record<string, unknown>).link ?? "").trim();
-      if (!linkText) continue;
-      const file = this.app.metadataCache.getFirstLinkpathDest(linkText, sourceFile.path);
-      if (!(file instanceof TFile) || seen.has(file.path)) continue;
-      seen.add(file.path);
-      files.push(file);
-    }
-    return files;
+    return resolveBodyFiles(this.app, sourceFile);
   }
 
   private readLayoutIdFromGraphFrontmatter(frontmatter: Record<string, unknown>): string | null {
@@ -2326,9 +2195,18 @@ export class BasesGraphView extends FileView {
   private async reloadFromFile(preserveRuntime = false): Promise<void> {
     if (this.graphTabProblem) return;
     const boundFile = this.file;
+    const boundPath = boundFile?.path;
+    const loadRequest = {};
+    this.loadRequest = loadRequest;
+    this.refreshRequest = undefined;
+    const priorMembership = this.projectMembership;
     const hydrationToken = this.graphHydrationToken;
-    const isCurrent = () => this.file === boundFile && !this.isClosingOrUnloadingGraphView
-      && (!this.graphTabMode || hydrationToken === this.graphHydrationToken);
+    const isCurrent = () =>
+      this.loadRequest === loadRequest &&
+      this.file === boundFile &&
+      boundFile?.path === boundPath &&
+      !this.isClosingOrUnloadingGraphView &&
+      (!this.graphTabMode || hydrationToken === this.graphHydrationToken);
     const liveSnapshots = preserveRuntime ? this.engine.getRuntimeNodeSnapshots() : null;
     const liveState = preserveRuntime ? this.graphState?.state : null;
     await this.embeddedGraphStateWriteQueue;
@@ -2379,59 +2257,56 @@ export class BasesGraphView extends FileView {
       ? this.normalizeBadgeFarViewThreshold(graphBadgeFarViewThreshold)
       : this.defaultBadgeFarViewThreshold;
     this.engine.setBadgeFarViewThreshold(this.badgeFarViewThreshold);
-    await this.loadReferencedLinkTypesFromGraphFrontmatter(fm);
+    if (this.graphNotePersistenceEnabled) {
+      await this.readProjectSelection(this.file, fm, isCurrent);
+    } else {
+      this.projectSelection = undefined;
+      this.clearLinkTypesAction();
+      await this.loadReferencedLinkTypesFromGraphFrontmatter(fm);
+    }
     if (!isCurrent()) return;
     const fileModeGraphSettings = this.isFileMode ? { ...this.graphSettings } : null;
-    const resolvedRootNodes = this.resolveRootNodeFilesFromGraphFrontmatter(fm);
-    this.fileModeRootFiles = resolvedRootNodes.files;
-    this.activeRootNodeProperties = resolvedRootNodes.usesConfiguredProperties
-      ? resolvedRootNodes.propertyNames.map((property) => String(property ?? "").trim()).filter(Boolean)
-      : [];
+    const direct = this.resolveRootNodeFilesFromGraphFrontmatter(fm);
     if (
       this.isFileMode
-      && this.fileModeRootFiles.length === 0
-      && resolvedRootNodes.rawValues.some((value) => this.hasNonEmptyGraphValue(value))
+      && direct.files.length === 0
+      && direct.rawValues.some((value) => this.hasNonEmptyGraphValue(value))
       && this.scheduleGraphOpenRetry("rootNodes unresolved")
     ) {
       return;
     }
     this.graphOpenRetryCount = 0;
-    const connectedBaseFilterResult = this.isFileMode
-      ? await this.baseViewFilterResolver.resolveAll(readFrontmatterPropertyByKey(fm, this.graphPropertyKeys, "connectedBaseFilter"), this.file)
-      : null;
+    const loaded =
+      this.isFileMode && this.file
+        ? await resolveProjectMembership(
+          this.app,
+          this.file,
+          fm,
+          this.graphPropertyKeys,
+          this.defaultRootNodeProperties,
+          this.baseViewFilterResolver,
+          direct, this.defaultLenses, this.noteTypeIdentifiers.graph
+        )
+        : null;
     if (!isCurrent()) return;
-    this.connectedBaseFilterResult = connectedBaseFilterResult;
+    // A Base refresh can finish during hydration. Keep its membership and continue initializing the view.
+    const membership =
+      this.projectMembership !== priorMembership ? this.projectMembership : loaded;
+    const resolvedRootNodes = membership?.roots ?? direct;
+    this.fileModeRootFiles = resolvedRootNodes.files;
+    this.activeRootNodeProperties = resolvedRootNodes.propertyNames;
+    this.projectMembership = membership;
+    this.connectedBaseFilterResult = membership?.bases ?? null;
     this.reportConnectedBaseFilterResult(readFrontmatterPropertyByKey(fm, this.graphPropertyKeys, "connectedBaseFilter"));
-    this.fileModeFilterFiles = this.connectedBaseFilterResult?.files ?? [];
-    this.fileModeActiveLinkTypeFiles = resolveWikiLinkArray(this.app, readFrontmatterPropertyByKey(fm, this.graphPropertyKeys, "activeLinkTypes"));
-    this.fileModeActiveOverlayLinkTypeFiles = resolveWikiLinkArray(this.app, readFrontmatterPropertyByKey(fm, this.graphPropertyKeys, "activeOverlayLinkTypes"));
-    this.fileModeActiveGroupFiles = resolveWikiLinkArray(this.app, this.readActiveGroupsValueWithDefaults(fm));
-    this.currentGraphFiles = this.isFileMode
-      ? this.mergeGraphFiles(this.fileModeRootFiles, this.fileModeFilterFiles)
-      : this.resolveRootNodeFiles();
-    const hasConnectedBaseFilter = this.isFileMode
-      && this.hasNonEmptyGraphValue(readFrontmatterPropertyByKey(fm, this.graphPropertyKeys, "connectedBaseFilter"));
-    if (this.isFileMode && this.currentGraphFiles.length === 0 && !hasConnectedBaseFilter
-      && !resolveEffectiveRootProperties(fm, this.graphPropertyKeys, this.defaultRootNodeProperties).authoritative) {
-      const snapshotFiles = this.resolveGraphStateSnapshotFiles();
-      if (snapshotFiles.length > 0) {
-        this.currentGraphFiles = snapshotFiles;
-        if (this.fileModeRootFiles.length === 0 && this.fileModeFilterFiles.length === 0) {
-          this.fileModeRootFiles = snapshotFiles.filter((file) =>
-            this.graphState?.toRuntimeNodeSnapshots().some((snapshot) =>
-              snapshot.path === file.path && snapshot.origin.kind === "root"
-            )
-          );
-        }
-      }
-    }
+    this.fileModeFilterFiles = membership ? this.nonRootMembers(membership) : [];
+    this.currentGraphFiles = membership?.files ?? this.resolveRootNodeFiles();
     if (this.isFileMode && this.graphState && this.graphDocumentStore && this.currentGraphFiles.length > 0) {
       const pruned = this.graphState.pruneToCorePaths(this.currentGraphFiles.map((file) => file.path));
       if (pruned) {
         this.suppressGraphFileReloadUntil = Date.now() + 1500;
       }
     }
-    if (this.isFileMode && this.graphState && resolveEffectiveRootProperties(fm, this.graphPropertyKeys, this.defaultRootNodeProperties).authoritative) {
+    if (this.isFileMode && this.graphState) {
       const validPaths = new Set(this.resolveRootNodeTargetsFromGraphFrontmatter(fm, this.file, resolvedRootNodes).map(target => target.path));
       this.graphState.migrateToCurrentLayout(this.graphState.toRuntimeNodeSnapshots().map(snapshot =>
         snapshot.origin.kind === "root" && !validPaths.has(snapshot.path) && this.fileModeFilterFiles.some(file => file.path === snapshot.path)
@@ -2443,11 +2318,13 @@ export class BasesGraphView extends FileView {
       }
     }
     const rawActiveGroups = this.readActiveGroupsValueWithDefaults(fm);
-    this.loadGroupRegistry(this.currentGraphFiles, rawActiveGroups);
+    this.loadActiveGroups(rawActiveGroups);
 
-    this.activeLinkTypes = await this.resolveActiveLinkTypesFromYaml(fm);
-    this.activeOverlayLinkTypes = await this.resolveActiveOverlayLinkTypesFromYaml(fm);
-    this.visibleLinkTypes = this.resolveVisibleLinkTypesFromYamlWithDefaults(fm);
+    if (!this.graphNotePersistenceEnabled) {
+      this.activeLinkTypes = await this.resolveActiveLinkTypesFromYaml(fm);
+      this.activeOverlayLinkTypes = await this.resolveActiveOverlayLinkTypesFromYaml(fm);
+      this.visibleLinkTypes = this.resolveVisibleLinkTypesFromYamlWithDefaults(fm);
+    }
     const visibleLinkTypeDefinitions = this.getVisibleLinkTypeDefinitions();
     const activePathSet = new Set(
       [...this.activeLinkTypes, ...this.activeOverlayLinkTypes, ...visibleLinkTypeDefinitions]
@@ -2460,16 +2337,6 @@ export class BasesGraphView extends FileView {
       .filter((lt) => !activePathSet.has(String(lt.file?.path ?? "").trim()))
       .sort((a, b) => String(a.key ?? "").localeCompare(String(b.key ?? "")));
     this.discoveredProperties = Array.from(this.discoverLinkableProperties()).sort((a, b) => a.localeCompare(b));
-    this.activeGroups = [];
-
-    const resolvedGroupFiles = resolveWikiLinkArray(this.app, rawActiveGroups);
-    for (const file of resolvedGroupFiles) {
-      const group = this.groupRegistry.get(file.path);
-      if (group) {
-        this.activeGroups.push(group);
-      }
-    }
-
     const rootNodes = this.fileModeRootFiles.map((file) => this.toRootNodeLinkpath(file));
     const activeLinkTypes = this.activeLinkTypes.map((lt) => String(lt.property ?? "").trim().toLowerCase()).filter(Boolean);
     const hasYamlActiveLinkTypes = hasFrontmatterProperty(fm, this.graphPropertyKeys, "activeLinkTypes");
@@ -2491,7 +2358,7 @@ export class BasesGraphView extends FileView {
       : StateManager.cloneState({
         ...persistedState,
         rootNodes: persistedState.rootNodes.length > 0 ? persistedState.rootNodes : rootNodes,
-        activeLinkTypes: hasYamlActiveLinkTypes ? activeLinkTypes : persistedState.activeLinkTypes,
+        activeLinkTypes: this.graphNotePersistenceEnabled || hasYamlActiveLinkTypes ? activeLinkTypes : persistedState.activeLinkTypes,
         ...(frontmatterLayoutId
           ? {
               graphSettings: {
@@ -2504,7 +2371,7 @@ export class BasesGraphView extends FileView {
 
     this.viewStateModel = nextState;
     this.selectedLinkTypes = [...nextState.activeLinkTypes];
-    if (this.isFileMode && !hasYamlActiveLinkTypes) {
+    if (this.isFileMode && !this.graphNotePersistenceEnabled && !hasYamlActiveLinkTypes) {
       this.selectedLinkTypes = [];
     }
     this.linkTypeSemantics = this.buildLinkTypeSemanticsFromConfig(nextState.linkTypeConfig);
@@ -2516,16 +2383,6 @@ export class BasesGraphView extends FileView {
     }
     this.linkTypePhysics = this.buildLinkTypePhysicsFromConfig(nextState.linkTypeConfig);
     this.expandedParents = this.normalizeExpandedParentsState(nextState.expandedParents);
-    const activeGroupRules = this.normalizeActiveGroupRules();
-    const usesActiveGroupSource = this.isFileMode
-      || hasFrontmatterProperty(fm, this.graphPropertyKeys, "activeGroups")
-      || this.defaultActiveGroups.length > 0;
-    const fallbackGroupingRules = usesActiveGroupSource
-      ? activeGroupRules
-      : this.normalizeGroupingRules(nextState.groupingRules);
-    this.groupingRules = this.isFileMode && this.graphState
-      ? this.graphState.getGroupingRules(fallbackGroupingRules)
-      : fallbackGroupingRules;
     this.graphSettings = fileModeGraphSettings ?? {
       repulsionStrength: nextState.graphSettings.repulsionStrength,
       centerStrength: nextState.graphSettings.centerStrength,
@@ -2541,14 +2398,14 @@ export class BasesGraphView extends FileView {
     this.dependencyWatcher.updateDependencies({
       graphFile: this.file,
       linkTypeFiles: this.globalLinkTypeRegistry.getAll().map((lt) => lt.file),
-      groupFiles: this.activeGroups.map((g) => g.file),
+      groupFiles: this.fileModeActiveGroupFiles,
       baseFilterFiles: this.connectedBaseFilterResult?.baseFiles ?? [],
       nodeFiles: this.currentGraphFiles,
       linkTypeFolder: this.linkTypeFolder,
       watchedProperties: [
         ...this.getAllRuntimeLinkTypeDefinitions().flatMap((definition) => definition.properties),
         ...this.visibleLinkTypes,
-        ...this.activeGroups.map((g) => String(g.property ?? "").trim()),
+        ...this.groupingRules.map((g) => String(g.property ?? "").trim()),
         this.graphPropertyKeys.rootNodeProperties,
         this.graphPropertyKeys.graphBackgroundColor,
         DEFAULT_GRAPH_PROPERTY_KEYS.rootNodeProperties
@@ -2577,7 +2434,7 @@ export class BasesGraphView extends FileView {
         this.engine.setSelectedLinkTypes(activeProperties);
         this.engine.setAllLinkTypeSemantics(this.linkTypeSemantics);
         this.engine.setLinkTypePhysics(this.linkTypePhysics);
-        this.engine.setGroupingRules(this.groupingRules);
+        this.engine.refreshGroupStyles();
         this.engine.setSimulationSettings(this.graphSettings);
         this.engine.setLayout(this.layoutId);
         this.engine.setHideNodesWithoutSelectedLinkTypes(this.hideNodesWithoutSelectedLinkTypes);
@@ -2594,13 +2451,15 @@ export class BasesGraphView extends FileView {
       this.graphTabHydratedPath = this.file?.path ?? null;
       this.publishGraphTabSelection();
       if (this.graphTabMode) this.graphTabs?.refresh();
-      this.scheduleNoteTruthReconciliation(0);
+      // Hydration can materialize roots for a Lens-only block. Persist those
+      // positions with the next deliberate edit, never just for opening it.
     }
   }
 
-  private async restoreEmbeddedGraphExpansions(isCurrent?: () => boolean): Promise<void> {
+  private async restoreEmbeddedGraphExpansions(isCurrent?: () => boolean, preserveOpen = false): Promise<void> {
     if (!this.graphState) return;
     for (const entry of this.graphState.listExpandedEmbeddedGraphs()) {
+      if (preserveOpen && this.engine.isEmbeddedGraphExpanded(entry.originNodeId, entry.graphPath)) continue;
       if (!this.engine.isEmbeddedGraphExpanded(entry.originNodeId, entry.graphPath)) {
         const definition = entry.linkTypeId
           ? this.engine.getLensEmbeddedGraphDefinition(entry.originNodeId, entry.linkTypeId, [])
@@ -2651,19 +2510,12 @@ export class BasesGraphView extends FileView {
     if (!this.initialized || !this.file) return false;
     if (this.graphOpenRetryTimer !== null) return true;
     if (this.graphOpenRetryCount >= 5) {
-      console.warn("[GraphView] Graph links still unresolved after retries; rendering current state.", {
-        reason,
-        file: this.file.path
-      });
+      console.warn("[GraphView] Graph links still unresolved after retries; rendering current state.");
       this.graphOpenRetryCount = 0;
       return false;
     }
     this.graphOpenRetryCount += 1;
-    console.warn("[GraphView] Deferring graph render while graph links resolve:", {
-      reason,
-      file: this.file.path,
-      attempt: this.graphOpenRetryCount
-    });
+    console.warn("[GraphView] Deferring graph render while graph links resolve:");
     this.graphOpenRetryTimer = window.setTimeout(() => {
       this.graphOpenRetryTimer = null;
       void this.reloadFromFile().catch((error) => this.renderError(this.viewContainer, error));
@@ -2730,6 +2582,66 @@ export class BasesGraphView extends FileView {
     this.renderLinkTypeMenuSections(container);
   }
 
+  private projectSelection?: ProjectSelection;
+  private linkDialog?: LinkTypesModal;
+
+  private async readProjectSelection(owner: TFile, fm: Record<string, unknown>, current: () => boolean) {
+    const selection = await resolveProjectSelection(this.app, owner, fm, this.graphPropertyKeys,
+      this.globalLinkTypeRegistry);
+    if (!current()) return;
+    if (this.linkDialog && !this.linkDialog.current()) this.linkDialog.close();
+    this.projectSelection = selection;
+    this.ensureLinkTypesAction(owner);
+    for (const d of this.globalLinkTypeRegistry.getAll()) this.linkTypeRegistry.set(d.definitionId, d);
+    this.activeLinkTypes = selection.badges;
+    this.activeOverlayLinkTypes = [];
+    this.visibleLinkTypes = [];
+  }
+
+  private clearLinkTypesAction() {
+    if (this.linkTypesAction) this.engine?.setProjectSourceLinks?.();
+    this.linkTypesAction?.button.remove();
+    this.linkTypesAction = undefined;
+    this.linkDialog?.close();
+  }
+
+  private ensureLinkTypesAction(owner: TFile) {
+    if (this.linkTypesAction?.owner === owner && this.linkTypesAction.path === owner.path) return;
+    this.clearLinkTypesAction();
+    if (this.file !== owner || this.graphTabProblem || !this.graphNotePersistenceEnabled || this.isClosingOrUnloadingGraphView) return;
+    const button = this.addAction("sliders-horizontal", "Project options…", () => {
+      if (this.linkTypesAction?.button !== button || this.leaf.view !== this || this.isClosingOrUnloadingGraphView) return;
+      this.projectOptions(false);
+    });
+    this.linkTypesAction = { owner, path: owner.path, button };
+    this.engine?.setProjectSourceLinks?.(panel => this.renderSourceLinkPropertySection(panel), () => this.projectOptions(false, true));
+  }
+
+  projectOptions(checking: boolean, openGraph = false): boolean {
+    const action = this.linkTypesAction;
+    if (!action) return false;
+    const { owner, path } = action;
+    const current = () => this.linkTypesAction === action && this.file === owner && owner.path === path
+      && this.leaf.view === this && this.graphNotePersistenceEnabled && !this.isClosingOrUnloadingGraphView
+      && frontmatterMatchesIdentifier(this.app.metadataCache.getFileCache(owner)?.frontmatter,
+        this.noteTypeIdentifiers.graph, this.app, path);
+    if (!current()) return false;
+    if (checking || this.linkDialog) return true;
+    const engine = this.engine;
+    this.linkDialog = new LinkTypesModal(this.app, owner, () => ({
+      graphPropertyKeys: this.graphPropertyKeys, noteTypeIdentifiers: this.noteTypeIdentifiers,
+      linkTypeFolder: this.linkTypeFolder, linkTypePropertyKeys: this.linkTypePropertyKeys,
+      defaultVisibleLinkTypes: this.defaultVisibleLinkTypes,
+      defaultActiveStyleRules: this.defaultActiveStyleRules, groupPropertyKeys: this.groupPropertyKeys,
+      defaultBadgeFarViewThreshold: this.defaultBadgeFarViewThreshold,
+      ...this.definitionSettings?.(),
+      defaultGanttSchedules: this.scheduleDefaults?.()
+    }), () => this.currentGraphFiles, current, () => { this.linkDialog = undefined; },
+    values => engine?.previewProjectSettings?.(values, () => this.engine === engine && current()), openGraph);
+    this.linkDialog.open();
+    return true;
+  }
+
   private renderLinkTypeMenuSections(container: HTMLElement): void {
     const panel = container.createDiv();
     setStyle(panel, "display", "grid");
@@ -2741,6 +2653,13 @@ export class BasesGraphView extends FileView {
     setStyle(headerRow, "alignItems", "center");
     const title = headerRow.createDiv({ text: "LinkTypes" });
     setStyle(title, "fontWeight", "600");
+    if (this.graphNotePersistenceEnabled) {
+      const selection = this.projectSelection;
+      this.renderSourceLinkPropertySection(panel);
+      if (!selection || selection.owner !== this.file) return;
+      title.textContent = "LinkTypes · " + selection.selected.length + " saved";
+      return;
+    }
     const createButton = headerRow.createEl("button", { text: "Create New" });
     createButton.addEventListener("click", () => {
       this.openCreateLinkTypeModal();
@@ -2808,44 +2727,46 @@ export class BasesGraphView extends FileView {
       setStyle(row, "padding", "4px 0");
       setStyle(row, "borderBottom", "1px solid var(--background-modifier-border-hover)");
 
-      const checkbox = row.createEl("input", { type: "checkbox" });
-      checkbox.checked = active;
-      checkbox.title = "Use as expansion badge LinkType";
-      checkbox.addEventListener("change", () => {
-        checkbox.disabled = true;
-        const task = checkbox.checked
-          ? this.activateLinkType(linkType)
-          : this.deactivateLinkType(linkType);
-        void task.finally(() => {
-          checkbox.disabled = false;
+      {
+        const checkbox = row.createEl("input", { type: "checkbox" });
+        checkbox.checked = active;
+        checkbox.title = "Use as expansion badge LinkType";
+        checkbox.addEventListener("change", () => {
+          checkbox.disabled = true;
+          const task = checkbox.checked
+            ? this.activateLinkType(linkType)
+            : this.deactivateLinkType(linkType);
+          void task.finally(() => {
+            checkbox.disabled = false;
+          });
         });
-      });
 
-      const overlayCheckbox = row.createEl("input", { type: "checkbox" });
-      overlayCheckbox.checked = overlayActive;
-      overlayCheckbox.title = "Use as overlay LinkType between core nodes";
-      overlayCheckbox.addEventListener("change", () => {
-        overlayCheckbox.disabled = true;
-        const task = overlayCheckbox.checked
-          ? this.activateOverlayLinkType(linkType)
-          : this.deactivateOverlayLinkType(linkType);
-        void task.finally(() => {
-          overlayCheckbox.disabled = false;
+        const overlayCheckbox = row.createEl("input", { type: "checkbox" });
+        overlayCheckbox.checked = overlayActive;
+        overlayCheckbox.title = "Use as overlay LinkType between core nodes";
+        overlayCheckbox.addEventListener("change", () => {
+          overlayCheckbox.disabled = true;
+          const task = overlayCheckbox.checked
+            ? this.activateOverlayLinkType(linkType)
+            : this.deactivateOverlayLinkType(linkType);
+          void task.finally(() => {
+            overlayCheckbox.disabled = false;
+          });
         });
-      });
 
-      const visibleCheckbox = row.createEl("input", { type: "checkbox" });
-      visibleCheckbox.checked = visibleActive;
-      visibleCheckbox.title = "Show dashed visible-only edges between already visible nodes";
-      visibleCheckbox.addEventListener("change", () => {
-        visibleCheckbox.disabled = true;
-        const task = visibleCheckbox.checked
-          ? this.activateVisibleLinkType(linkType)
-          : this.deactivateVisibleLinkType(linkType);
-        void task.finally(() => {
-          visibleCheckbox.disabled = false;
+        const visibleCheckbox = row.createEl("input", { type: "checkbox" });
+        visibleCheckbox.checked = visibleActive;
+        visibleCheckbox.title = "Show dashed visible-only edges between already visible nodes";
+        visibleCheckbox.addEventListener("change", () => {
+          visibleCheckbox.disabled = true;
+          const task = visibleCheckbox.checked
+            ? this.activateVisibleLinkType(linkType)
+            : this.deactivateVisibleLinkType(linkType);
+          void task.finally(() => {
+            visibleCheckbox.disabled = false;
+          });
         });
-      });
+      }
 
       const labelCell = row.createDiv();
       setStyle(labelCell, "display", "flex");
@@ -2987,13 +2908,14 @@ export class BasesGraphView extends FileView {
       return;
     }
 
+    const project = this.graphNotePersistenceEnabled;
     const modal = new CreateLinkTypeModal(this.app, {
       propertyOptions,
       title: "Create LinkType",
       submitLabel: "Create",
       initialLinkType: "Force Based",
       onSubmit: (payload) => {
-        void this.createAndActivateLinkType(payload);
+        void this.createAndActivateLinkType(payload, project);
       }
     });
     modal.open();
@@ -3016,27 +2938,7 @@ export class BasesGraphView extends FileView {
 
     const modal = new CreateLinkTypeModal(this.app, {
       propertyOptions,
-      initialProperty: currentProperty,
-      initialProperties: linkType.properties,
-      initialWriteProperty: linkType.writeProperty,
-      initialLabel: String(linkType.key ?? "").trim(),
-      initialLinkType: linkType.semantic === "parent"
-        ? "parent"
-        : linkType.semantic === "lens"
-          ? "lens"
-        : linkType.linkType === "Direction Based"
-          ? "Direction Based"
-          : "Force Based",
-      initialDirection: String(linkType.direction ?? "").trim().toLowerCase() as "incoming" | "outgoing" | "both",
-      initialLinkDiscoveryDirection: linkType.linkDiscoveryDirection,
-      initialRecursive: Boolean(linkType.recursive),
-      initialLinkDiscovery: linkType.linkDiscovery !== false,
-      initialLinkDuplicateNodes: linkType.linkDuplicateNodes === true,
-      initialLinkForce: Number(linkType.linkForce),
-      initialLinkDistance: Number(linkType.linkDistance),
-      initialLinkDirection: String(linkType.linkDirection ?? "right"),
-      initialLinkYAxis: Number(linkType.linkYAxis),
-      initialLinkXAxis: Number(linkType.linkXAxis),
+      ...editorValues(linkType),
       title: "Edit LinkType",
       submitLabel: "Save",
       openFileLabel: "Open File",
@@ -3060,104 +2962,18 @@ export class BasesGraphView extends FileView {
     await leaf.openFile(file, { active: true });
   }
 
-  private async createAndActivateLinkType(payload: CreateLinkTypePayload): Promise<void> {
-    const canonical = String(payload.property ?? "").trim().toLowerCase();
-    const properties = Array.from(new Set((payload.properties ?? [canonical])
-      .map((property) => String(property ?? "").trim().toLowerCase())
-      .filter(Boolean)));
-    const normalizedLabel = String(payload.label ?? "").trim();
-    const linkTypeMode = payload.linkType === "Direction Based"
-      ? "Direction Based"
-      : payload.linkType === "parent"
-        ? "parent"
-        : payload.linkType === "lens"
-          ? "lens"
-        : "Force Based";
-    const writeProperty = String(payload.writeProperty ?? properties[0] ?? "").trim().toLowerCase();
-    const direction = payload.direction === "incoming" || payload.direction === "both"
-      ? payload.direction
-      : "outgoing";
-    const linkDiscoveryDirection = payload.linkDiscoveryDirection === "incoming" || payload.linkDiscoveryDirection === "both"
-      ? payload.linkDiscoveryDirection
-      : "outgoing";
-    const recursive = Boolean(payload.recursive);
-    const linkDuplicateNodes = payload.linkDuplicateNodes === true;
-    const linkDiscovery = linkDuplicateNodes ? false : (payload.linkDiscovery === false ? false : true);
-    const linkForce = Number(payload.linkForce);
-    const linkDistance = Number(payload.linkDistance);
-    const linkDirectionRaw = String(payload.linkDirection ?? "right").trim().toLowerCase();
-    const linkDirection = (
-      linkDirectionRaw === "left" || linkDirectionRaw === "up" || linkDirectionRaw === "down"
-    ) ? linkDirectionRaw : "right";
-    const linkYAxis = Number(payload.linkYAxis);
-    const linkXAxis = Number(payload.linkXAxis);
-    if (!canonical || !normalizedLabel || properties.length === 0) {
-      new Notice("LinkType property and label are required.");
-      return;
-    }
-    if (linkTypeMode === "lens" && (!writeProperty || !properties.includes(writeProperty))) {
-      new Notice("Lens write property must be one of its read properties.");
-      return;
-    }
-    if (
-      (linkTypeMode === "Force Based" && (!Number.isFinite(linkForce) || !Number.isFinite(linkDistance)))
-      || (linkTypeMode === "Direction Based" && (!Number.isFinite(linkYAxis) || !Number.isFinite(linkXAxis)))
-    ) {
-      new Notice("Please provide valid numeric link-type parameters.");
-      return;
-    }
+  private definitions() {
+    return new LinkTypeDefinitions(this.app, this.linkTypeFolder, this.noteTypeIdentifiers,
+      this.linkTypePropertyKeys, () => !this.isClosingOrUnloadingGraphView);
+  }
 
-    const filePath = `${this.linkTypeFolder}/LinkType - ${normalizedLabel}.md`;
-    const existingFile = this.app.vault.getAbstractFileByPath(filePath);
-    if (!existingFile) {
-      const propertyLines = linkTypeMode === "lens"
-        ? [
-            `${this.linkTypePropertyKeys.property}:`,
-            ...properties.map((property) => `  - ${property}`),
-            `${this.linkTypePropertyKeys.writeProperty}: ${writeProperty}`
-          ]
-        : [`${this.linkTypePropertyKeys.property}: ${canonical}`];
-      const content = [
-        "---",
-        `${this.noteTypeIdentifiers.linkType.property}: ${this.formatIdentifierFrontmatterValue(this.noteTypeIdentifiers.linkType)}`,
-        `${this.linkTypePropertyKeys.key}: ${normalizedLabel}`,
-        ...propertyLines,
-        `${this.linkTypePropertyKeys.linkType}: ${linkTypeMode}`,
-        ...(linkTypeMode === "lens"
-          ? [`${this.linkTypePropertyKeys.linkDiscoveryDirection}: outgoing`]
-          : [
-              `${this.linkTypePropertyKeys.direction}: ${direction}`,
-              `${this.linkTypePropertyKeys.linkDiscoveryDirection}: ${linkDiscoveryDirection}`,
-              `${this.linkTypePropertyKeys.recursive}: ${recursive ? "true" : "false"}`,
-              `${this.linkTypePropertyKeys.linkDiscovery}: ${linkDiscovery ? "true" : "false"}`,
-              `${this.linkTypePropertyKeys.linkDuplicateNodes}: ${linkDuplicateNodes ? "true" : "false"}`
-            ]),
-        ...(linkTypeMode === "Force Based"
-          ? [
-              `${this.linkTypePropertyKeys.linkForce}: ${linkForce}`,
-              `${this.linkTypePropertyKeys.linkDistance}: ${linkDistance}`
-            ]
-          : linkTypeMode === "Direction Based"
-            ? [
-              `${this.linkTypePropertyKeys.linkDirection}: ${linkDirection}`,
-              `${this.linkTypePropertyKeys.linkYAxis}: ${linkYAxis}`,
-              `${this.linkTypePropertyKeys.linkXAxis}: ${linkXAxis}`
-            ]
-            : []),
-        "---",
-        ""
-      ].join("\n");
-
-      try {
-        await this.ensureLinkTypeFolderExists();
-        await this.app.vault.create(filePath, content);
-      } catch (error) {
-        console.error("[GraphView] Failed to create LinkType file:", error);
-        new Notice("Failed to create LinkType file.");
-        return;
-      }
-    } else {
-      new Notice("LinkType file already exists");
+  private async createAndActivateLinkType(payload: CreateLinkTypePayload, project = this.graphNotePersistenceEnabled): Promise<void> {
+    let filePath: string;
+    try {
+      filePath = await this.definitions().create(payload);
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : "Failed to create LinkType.");
+      return;
     }
 
     await this.loadLinkTypeRegistry();
@@ -3169,163 +2985,17 @@ export class BasesGraphView extends FileView {
       return;
     }
 
-    await this.activateLinkType(linkType);
-  }
-
-  private async ensureLinkTypeFolderExists(): Promise<void> {
-    const normalized = String(this.linkTypeFolder ?? "")
-      .trim()
-      .replace(/\\/g, "/")
-      .replace(/\/{2,}/g, "/")
-      .replace(/^\/+|\/+$/g, "");
-    if (!normalized) return;
-
-    const segments = normalized.split("/").filter(Boolean);
-    let currentPath = "";
-    for (const segment of segments) {
-      currentPath = currentPath ? `${currentPath}/${segment}` : segment;
-      const existing = this.app.vault.getAbstractFileByPath(currentPath);
-      if (!existing) {
-        try {
-          await this.app.vault.createFolder(currentPath);
-        } catch (error) {
-          const message = String(
-            error && typeof error === "object" && "message" in error
-              ? (error as { message?: unknown }).message
-              : ""
-          ).toLowerCase();
-          if (message.includes("already exists")) {
-            continue;
-          }
-          throw error;
-        }
-      }
-    }
+    if (project || this.graphNotePersistenceEnabled) await this.reloadFromFile(true);
+    else await this.activateLinkType(linkType);
   }
 
   private async updateExistingLinkType(linkType: O3LinkType, payload: CreateLinkTypePayload): Promise<void> {
-    const canonical = String(payload.property ?? "").trim().toLowerCase();
-    const properties = Array.from(new Set((payload.properties ?? [canonical])
-      .map((property) => String(property ?? "").trim().toLowerCase())
-      .filter(Boolean)));
-    const normalizedLabel = String(payload.label ?? "").trim();
-    const linkTypeMode = payload.linkType === "Direction Based"
-      ? "Direction Based"
-      : payload.linkType === "parent"
-        ? "parent"
-        : payload.linkType === "lens"
-          ? "lens"
-        : "Force Based";
-    const writeProperty = String(payload.writeProperty ?? properties[0] ?? "").trim().toLowerCase();
-    const direction = payload.direction === "incoming" || payload.direction === "both"
-      ? payload.direction
-      : "outgoing";
-    const linkDiscoveryDirection = payload.linkDiscoveryDirection === "incoming" || payload.linkDiscoveryDirection === "both"
-      ? payload.linkDiscoveryDirection
-      : "outgoing";
-    const recursive = Boolean(payload.recursive);
-    const linkDuplicateNodes = payload.linkDuplicateNodes === true;
-    const linkDiscovery = linkDuplicateNodes ? false : (payload.linkDiscovery === false ? false : true);
-    const linkForce = Number(payload.linkForce);
-    const linkDistance = Number(payload.linkDistance);
-    const linkDirectionRaw = String(payload.linkDirection ?? "right").trim().toLowerCase();
-    const linkDirection = (
-      linkDirectionRaw === "left" || linkDirectionRaw === "up" || linkDirectionRaw === "down"
-    ) ? linkDirectionRaw : "right";
-    const linkYAxis = Number(payload.linkYAxis);
-    const linkXAxis = Number(payload.linkXAxis);
-    if (!canonical || !normalizedLabel || properties.length === 0) {
-      new Notice("LinkType property and label are required.");
-      return;
-    }
-    if (linkTypeMode === "lens" && (!writeProperty || !properties.includes(writeProperty))) {
-      new Notice("Lens write property must be one of its read properties.");
-      return;
-    }
-    if (
-      (linkTypeMode === "Force Based" && (!Number.isFinite(linkForce) || !Number.isFinite(linkDistance)))
-      || (linkTypeMode === "Direction Based" && (!Number.isFinite(linkYAxis) || !Number.isFinite(linkXAxis)))
-    ) {
-      new Notice("Please provide valid numeric link-type parameters.");
-      return;
-    }
-
-    const filePath = String(linkType.file?.path ?? "").trim();
-    if (!filePath) {
-      new Notice("LinkType file not found.");
-      return;
-    }
-
-    const abstractFile = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(abstractFile instanceof TFile)) {
-      new Notice("LinkType file not found.");
-      return;
-    }
-
-    let content: string;
     try {
-      content = await this.app.vault.read(abstractFile);
-    } catch (error) {
-      console.error("[GraphView] Failed to read LinkType file:", error);
-      new Notice("Failed to read LinkType file.");
-      return;
-    }
-
-    const { frontmatter, body, hasFrontmatter, eol } = this.parseFrontmatter(content);
-    this.writeLinkTypeFrontmatterProperty(frontmatter, "key", normalizedLabel);
-    this.writeLinkTypeFrontmatterProperty(frontmatter, "property", linkTypeMode === "lens" ? properties : canonical);
-    if (linkTypeMode === "lens") {
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "writeProperty", writeProperty);
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "properties");
-    } else {
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "writeProperty");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "properties");
-    }
-    this.writeLinkTypeFrontmatterProperty(frontmatter, "linkType", linkTypeMode);
-    if (linkTypeMode === "lens") {
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDiscoveryDirection", "outgoing");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "direction");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "recursive");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDiscovery");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDuplicateNodes");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkForce");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDistance");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDirection");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkYAxis");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkXAxis");
-    } else {
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "direction", direction);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDiscoveryDirection", linkDiscoveryDirection);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "recursive", recursive);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDiscovery", linkDiscovery);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDuplicateNodes", linkDuplicateNodes);
-    }
-    if (linkTypeMode === "Force Based") {
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkForce", linkForce);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDistance", linkDistance);
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDirection");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkYAxis");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkXAxis");
-    } else if (linkTypeMode === "Direction Based") {
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkDirection", linkDirection);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkYAxis", linkYAxis);
-      this.writeLinkTypeFrontmatterProperty(frontmatter, "linkXAxis", linkXAxis);
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkForce");
-      this.deleteLinkTypeFrontmatterProperty(frontmatter, "linkDistance");
-    }
-
-    const updatedContent = this.serializeFrontmatter(frontmatter, body, {
-      hasFrontmatter,
-      eol
-    });
-
-    try {
-      await this.app.vault.modify(abstractFile, updatedContent);
+      await this.definitions().update(linkType, payload);
       await this.loadLinkTypeRegistry();
       await this.reloadFromFile();
     } catch (error) {
-      console.error("[GraphView] Failed to update LinkType:", error);
-      new Notice("Failed to update LinkType.");
+      new Notice(error instanceof Error ? error.message : "Failed to update LinkType.");
     }
   }
 
@@ -3357,7 +3027,7 @@ export class BasesGraphView extends FileView {
     try {
       content = await this.app.vault.read(file);
     } catch (error) {
-      console.error("[GraphView] Failed to read graph file:", error);
+      console.error("[GraphView] Failed to read graph file:");
       new Notice("Failed to read graph file.");
       return;
     }
@@ -3404,7 +3074,7 @@ export class BasesGraphView extends FileView {
       await this.app.vault.modify(file, updatedContent);
       await this.reloadFromFile();
     } catch (error) {
-      console.error("[GraphView] Failed to deactivate LinkType:", error);
+      console.error("[GraphView] Failed to deactivate LinkType:");
       new Notice("Failed to deactivate LinkType.");
     }
   }
@@ -3493,31 +3163,36 @@ export class BasesGraphView extends FileView {
   }
 
   private async updateRootNodePropertyList(propertyNameRaw: string, active: boolean): Promise<void> {
-    const propertyName = String(propertyNameRaw ?? "").trim();
-    if (!propertyName) return;
-    const file = this.file?.path ? this.app.vault.getAbstractFileByPath(this.file.path) : null;
-    if (!(file instanceof TFile)) {
-      new Notice("Graph file not found.");
-      return;
-    }
-
-    const content = await this.app.vault.read(file);
-    const { frontmatter, body, hasFrontmatter, eol } = this.parseFrontmatter(content);
-    const rawValue = readFrontmatterPropertyByKey(frontmatter, this.graphPropertyKeys, "rootNodeProperties");
-    const rawList = Array.isArray(rawValue)
-      ? rawValue.map((item) => String(item ?? "").trim()).filter(Boolean)
-      : (typeof rawValue === "string" && rawValue.trim() ? [rawValue.trim()] : []);
-    const normalized = propertyName.toLowerCase();
-    const current = rawList.filter((item) => item.toLowerCase() !== normalized);
-    const next = active ? [...current, propertyName] : current;
-    if (next.length === rawList.length && next.every((item, index) => item === rawList[index])) {
-      await this.reloadFromFile();
-      return;
-    }
-    writeFrontmatterProperty(frontmatter, this.graphPropertyKeys, "rootNodeProperties", next);
-    const updatedContent = this.serializeFrontmatter(frontmatter, body, { hasFrontmatter, eol });
-    await this.app.vault.modify(file, updatedContent);
-    await this.reloadFromFile();
+    const owner = this.file;
+    if (!(owner instanceof TFile)) return;
+    const name = propertyNameRaw.trim();
+    if (!name) return;
+    const path = owner.path;
+    const valid = () => this.file === owner && path === owner.path && this.app.vault.getAbstractFileByPath(path) === owner && !this.isClosingOrUnloadingGraphView;
+    if (!valid()) return;
+    await queueGraphDocumentMutation(this.app, path, async () => {
+      if (!valid()) return;
+      await this.app.fileManager.processFrontMatter(owner, (fm: Record<string, unknown>) => {
+        if (!valid()) return;
+        const keys = this.graphPropertyKeys;
+        const field = keys.rootNodeProperties;
+        const canonical = "rootNodeProperties";
+        const matches = Object.keys(fm).filter(k => k.trim().toLowerCase() === field.trim().toLowerCase() || k.trim().toLowerCase() === canonical.toLowerCase());
+        if (matches.length > 1) return;
+        const selectedKey = matches.length === 1 ? matches[0] : field;
+        const raw = fm[selectedKey];
+        if (raw !== null && raw !== undefined && typeof raw !== "string" && !(Array.isArray(raw) && raw.every(v => typeof v === "string"))) return;
+        if (["__proto__", "prototype", "constructor"].includes(name.toLowerCase())) return;
+        if (["__proto__", "prototype", "constructor"].includes(selectedKey.trim().toLowerCase())) return;
+        const names = resolveEffectiveRootProperties(fm, keys, this.defaultRootNodeProperties).propertyNames;
+        const lower = name.toLowerCase();
+        const exists = names.some(n => n.toLowerCase() === lower);
+        if (active === exists) return;
+        const next = active ? [...names, name] : names.filter(n => n.toLowerCase() !== lower);
+        fm[selectedKey] = next;
+      });
+    });
+    if (valid()) await this.reloadFromFile(true);
   }
 
   private graphYamlLinkTypeEntryMatches(entry: string, linkType: O3LinkType, graphFile: TFile): boolean {
@@ -3576,7 +3251,7 @@ export class BasesGraphView extends FileView {
     try {
       content = await this.app.vault.read(file);
     } catch (error) {
-      console.error("[GraphView] Failed to read graph file:", error);
+      console.error("[GraphView] Failed to read graph file:");
       new Notice("Failed to read graph file.");
       return;
     }
@@ -3651,7 +3326,7 @@ export class BasesGraphView extends FileView {
       await this.app.vault.modify(file, updatedContent);
       await this.reloadFromFile();
     } catch (error) {
-      console.error("[GraphView] Failed to activate LinkType:", error);
+      console.error("[GraphView] Failed to activate LinkType:");
       new Notice("Failed to activate LinkType.");
     }
   }
@@ -3687,7 +3362,7 @@ export class BasesGraphView extends FileView {
     try {
       content = await this.app.vault.read(abstractFile);
     } catch (error) {
-      console.error("[GraphView] Failed to read LinkType file:", error);
+      console.error("[GraphView] Failed to read LinkType file:");
       new Notice("Failed to read LinkType file.");
       return;
     }
@@ -3770,7 +3445,7 @@ export class BasesGraphView extends FileView {
     try {
       await this.app.vault.modify(abstractFile, updatedContent);
     } catch (error) {
-      console.error("[GraphView] Failed to update LinkType file:", error);
+      console.error("[GraphView] Failed to update LinkType file:");
       new Notice("Failed to update LinkType file.");
     }
   }
@@ -3796,21 +3471,6 @@ export class BasesGraphView extends FileView {
       }
     }
     return out;
-  }
-
-  private resolveGraphStateSnapshotFiles(): TFile[] {
-    const snapshots = this.graphState?.toRuntimeNodeSnapshots() ?? [];
-    const files: TFile[] = [];
-    const seen = new Set<string>();
-    for (const snapshot of snapshots) {
-      const path = String(snapshot?.path ?? "").trim();
-      if (!path || seen.has(path)) continue;
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (!(file instanceof TFile) || file.extension !== "md") continue;
-      seen.add(file.path);
-      files.push(file);
-    }
-    return files;
   }
 
   private renderLinkTypeMenu(): void {
@@ -3908,29 +3568,7 @@ export class BasesGraphView extends FileView {
   }
 
   private discoverLinkableProperties(): Set<string> {
-    const props = new Set<string>();
-
-    for (const file of this.currentGraphFiles) {
-      const cache = this.app.metadataCache.getFileCache(file);
-      const frontmatter = cache?.frontmatter;
-      if (!frontmatter || typeof frontmatter !== "object") continue;
-
-      for (const [rawKey, rawValue] of Object.entries(frontmatter)) {
-        const key = String(rawKey ?? "").trim().toLowerCase();
-        if (!key || key === "position") continue;
-        if (
-          (typeof rawValue === "string" && rawValue.includes("[[")) ||
-          (Array.isArray(rawValue) &&
-            rawValue.some(
-              (v) => typeof v === "string" && v.includes("[[")
-            ))
-        ) {
-          props.add(key);
-        }
-      }
-    }
-
-    return props;
+    return linkProperties(this.app, this.currentGraphFiles);
   }
 
   private discoverSourceLinkProperties(frontmatter: Record<string, unknown>): string[] {
@@ -3989,34 +3627,24 @@ export class BasesGraphView extends FileView {
   }
 
   private async requestRootNodeInput(ownerPath?: string | null): Promise<void> {
-    const contextPath = String(ownerPath ?? "").trim();
-    const sourcePath = contextPath || this.file?.path || "";
-    const file = await new ObsidianGraphRootInputHandler(this.app).requestRootFile(sourcePath);
-    if (!(file instanceof TFile)) return;
-    if (contextPath) {
-      const ownerFile = this.app.vault.getAbstractFileByPath(contextPath);
-      if (ownerFile instanceof TFile) {
-        const propertyNames = this.getRootNodePropertyNamesForFile(ownerFile);
-        const result = await new ObsidianGraphRootPropertyMutationHandler(this.app).addFiles({
-          ownerPath: ownerFile.path,
-          files: [file],
-          propertyNames
-        });
-        if (result.added > 0) {
-          this.embeddedGraphStates.delete(ownerFile.path);
-          this.embeddedGraphDocumentStores.delete(ownerFile.path);
-          await this.reloadFromFile();
-        } else if (propertyNames.length === 0) {
-          new Notice("No root node property configured for this lens.");
-        }
-        return;
-      }
+    const contextPath = ownerPath?.trim() || "";
+    const outer = this.file;
+    const owner = contextPath ? this.app.vault.getAbstractFileByPath(contextPath) : null;
+    if (contextPath && !(owner instanceof TFile)) return;
+    const file = await new ObsidianGraphRootInputHandler(this.app).requestRootFile(contextPath || outer?.path || "");
+    if (!(file instanceof TFile) || outer !== this.file) return;
+    if (owner instanceof TFile) {
+      if (owner.path !== contextPath) return;
+      await this.addEmbeddedRoots(owner, [file]);
+    } else {
+      await this.addRootFiles([file]);
     }
-    await this.addRootFiles([file]);
   }
 
   private onGraphDragOver(event: DragEvent): void {
-    if (!this.canAcceptGraphDrop(event.dataTransfer)) return;
+    if (!new GraphRootDrop(this.app, this.file).canAcceptGraphDrop(event.dataTransfer)) {
+      return;
+    }
     event.preventDefault();
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = "copy";
@@ -4024,154 +3652,37 @@ export class BasesGraphView extends FileView {
   }
 
   private async onGraphDrop(event: DragEvent): Promise<void> {
-    const files = this.resolveDroppedRootFiles(event.dataTransfer);
-    if (files.length === 0) return;
-    event.preventDefault();
-    const embeddedGraphPath = this.engine.getEmbeddedGraphPathAtClientPosition(event.clientX, event.clientY);
-    if (embeddedGraphPath) {
-      const embeddedGraphFile = this.app.vault.getAbstractFileByPath(embeddedGraphPath);
-      if (embeddedGraphFile instanceof TFile) {
-        const added = await this.addRootFilesToGraphNoteFrontmatter(embeddedGraphFile, files);
-        if (added > 0) {
-          await this.synchronizeEmbeddedRootAdditions(embeddedGraphFile, files);
-          this.embeddedGraphStates.delete(embeddedGraphPath);
-          this.embeddedGraphDocumentStores.delete(embeddedGraphPath);
-          await this.reloadFromFile();
-        }
+    const embeddedPath = this.engine.getEmbeddedGraphPathAtClientPosition(event.clientX, event.clientY);
+    if (embeddedPath) {
+      const embedded = this.app.vault.getAbstractFileByPath(embeddedPath);
+      if (!(embedded instanceof TFile)) {
+        return;
       }
+      const files = new GraphRootDrop(this.app, embedded).resolveDroppedRootFiles(event.dataTransfer);
+      if (files.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      await this.addEmbeddedRoots(embedded, files);
       return;
     }
+    const files = new GraphRootDrop(this.app, this.file).resolveDroppedRootFiles(event.dataTransfer);
+    if (files.length === 0) {
+      return;
+    }
+    event.preventDefault();
     await this.addRootFiles(files);
   }
 
-  private canAcceptGraphDrop(dataTransfer: DataTransfer | null): boolean {
-    if (!dataTransfer) return false;
-    const types = Array.from(dataTransfer.types ?? []);
-    return types.some((type) => [
-      "application/x-o3-graph-node-paths",
-      "text/markdown",
-      "text/plain",
-      "text/html",
-      "Files"
-    ].includes(type));
-  }
-
-  private resolveDroppedRootFiles(dataTransfer: DataTransfer | null): TFile[] {
-    if (!dataTransfer) return [];
-    const candidates: string[] = [];
-
-    const graphPaths = dataTransfer.getData("application/x-o3-graph-node-paths");
-    if (graphPaths) {
-      try {
-        const parsed = JSON.parse(graphPaths);
-        if (Array.isArray(parsed)) {
-          candidates.push(...parsed.map((value) => String(value ?? "")));
-        }
-      } catch {
-        candidates.push(graphPaths);
-      }
-    }
-
-    for (const type of ["text/markdown", "text/plain", "text/html", "text/uri-list"]) {
-      const text = dataTransfer.getData(type);
-      if (text) {
-        candidates.push(...this.extractRootCandidatesFromDroppedText(text));
-      }
-    }
-
-    for (const file of Array.from(dataTransfer.files ?? [])) {
-      const candidate = file as File & { path?: string; webkitRelativePath?: string };
-      candidates.push(candidate.path ?? candidate.webkitRelativePath ?? file.name);
-    }
-
-    const files: TFile[] = [];
-    const seen = new Set<string>();
-    for (const candidate of candidates) {
-      const file = this.resolveDroppedRootCandidate(candidate);
-      if (!(file instanceof TFile) || file.extension !== "md" || seen.has(file.path)) continue;
-      seen.add(file.path);
-      files.push(file);
-    }
-    return files;
-  }
-
-  private extractRootCandidatesFromDroppedText(text: string): string[] {
-    const candidates: string[] = [];
-    const raw = String(text ?? "");
-
-    const wikiLinkRegex = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
-    for (const match of raw.matchAll(wikiLinkRegex)) {
-      candidates.push(match[1]);
-    }
-
-    const markdownLinkRegex = /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
-    for (const match of raw.matchAll(markdownLinkRegex)) {
-      candidates.push(match[1]);
-    }
-
-    const hrefRegex = /href=["']([^"']+)["']/g;
-    for (const match of raw.matchAll(hrefRegex)) {
-      candidates.push(match[1]);
-    }
-
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed) {
-        candidates.push(trimmed);
-      }
-    }
-
-    return candidates;
-  }
-
-  private resolveDroppedRootCandidate(rawCandidate: string): TFile | null {
-    let candidate = String(rawCandidate ?? "").trim();
-    if (!candidate) return null;
-
-    candidate = candidate
-      .replace(/^["']|["']$/g, "")
-      .replace(/^obsidian:\/\/open\?/i, "");
-
-    if (candidate.includes("vault=") || candidate.includes("file=")) {
-      const params = new URLSearchParams(candidate);
-      candidate = params.get("file") ?? params.get("path") ?? candidate;
-    }
-
-    try {
-      candidate = decodeURIComponent(candidate);
-    } catch {
-      // Keep the raw candidate when it is not URI-encoded.
-    }
-
-    candidate = candidate
-      .replace(/^file:\/\//i, "")
-      .replace(/^\/+/, "")
-      .replace(/\\/g, "/")
-      .replace(/^<|>$/g, "");
-
-    if (candidate.startsWith("[[") && candidate.endsWith("]]")) {
-      candidate = candidate.slice(2, -2);
-    }
-    candidate = candidate.split("|")[0].split("#")[0].trim();
-    if (!candidate) return null;
-
-    const directPaths = [
-      candidate,
-      candidate.endsWith(".md") ? candidate : `${candidate}.md`
-    ];
-    for (const path of directPaths) {
-      const abstractFile = this.app.vault.getAbstractFileByPath(path);
-      if (abstractFile instanceof TFile) return abstractFile;
-    }
-
-    const sourcePath = this.file?.path ?? "";
-    const linked = this.app.metadataCache.getFirstLinkpathDest(candidate.replace(/\.md$/i, ""), sourcePath);
-    if (linked instanceof TFile) return linked;
-
-    const lowerBase = candidate.replace(/\.md$/i, "").split("/").pop()?.toLowerCase();
-    if (!lowerBase) return null;
-    const matches = this.app.vault.getMarkdownFiles().filter((file) => file.basename.toLowerCase() === lowerBase);
-    return matches.length === 1 ? matches[0] : null;
+  private offerRootConfiguration(): void {
+    const modal = new Modal(this.app);
+    modal.setTitle("Configure root node property");
+    modal.contentEl.createEl("p", {
+      text: `No writable property is available. Configure via Source links below, or edit the YAML property named ${this.graphPropertyKeys.rootNodeProperties} in the Markdown file, then retry.`
+    });
+    this.renderSourceLinkPropertySection(modal.contentEl);
+    new ButtonComponent(modal.contentEl).setButtonText("Close").onClick(() => modal.close());
+    modal.open();
   }
 
   private async addRootFiles(files: TFile[]): Promise<void> {
@@ -4183,10 +3694,17 @@ export class BasesGraphView extends FileView {
     if (uniqueFiles.length === 0) return;
 
     if (this.isFileMode && this.file instanceof TFile) {
-      const added = await this.addRootFilesToGraphNoteFrontmatter(this.file, uniqueFiles);
-      if (added > 0) {
-        await this.reloadFromFile();
-      }
+      const owner = this.file;
+      const added = await new ObsidianGraphRootPropertyMutationHandler(this.app).addTopLevel(
+        owner,
+        uniqueFiles,
+        () => this.readGraphFrontmatterFromDisk(owner, true),
+        (fm) => writableRootProperties(fm, this.graphPropertyKeys, this.defaultRootNodeProperties),
+        (file) => this.toRootNodeWikiLink(file),
+        () => this.offerRootConfiguration(),
+        () => this.isFileMode && this.file === owner
+      );
+      if (added > 0 && this.isFileMode && this.file === owner) await this.reloadFromFile();
       return;
     }
 
@@ -4208,109 +3726,43 @@ export class BasesGraphView extends FileView {
     this.onDataUpdated();
   }
 
-  private async addRootFilesToGraphNoteFrontmatter(graphFile: TFile, files: TFile[]): Promise<number> {
-    const content = await this.app.vault.read(graphFile);
-    const parsed = this.parseFrontmatter(content);
-    const rawRootNodes = this.normalizeFrontmatterStringArray(
-      readFrontmatterPropertyByKey(parsed.frontmatter, this.graphPropertyKeys, "rootNodes")
+  private async addEmbeddedRoots(owner: TFile, files: TFile[]): Promise<void> {
+    const engine = this.engine;
+    const count = await new ObsidianGraphRootPropertyMutationHandler(this.app).addTopLevel(
+      owner,
+      files,
+      () => this.readGraphFrontmatterFromDisk(owner, true),
+      fm => writableRootProperties(fm, this.graphPropertyKeys, this.defaultRootNodeProperties),
+      file => this.toRootNodeWikiLink(file),
+      () => offerRootConfiguration(this.app, owner, this.graphPropertyKeys.rootNodeProperties),
+      () => this.engine === engine && !this.isClosingOrUnloadingGraphView
     );
-    const existingPaths = new Set(resolveWikiLinkArray(this.app, rawRootNodes).map((file) => file.path));
-    const nextRootNodes = [...rawRootNodes];
-    let added = 0;
-
-    for (const file of files) {
-      if (existingPaths.has(file.path)) continue;
-      const root = this.toRootNodeWikiLink(file);
-      if (!root) continue;
-      existingPaths.add(file.path);
-      nextRootNodes.push(root);
-      added += 1;
+    if (count > 0 && this.engine === engine && !this.isClosingOrUnloadingGraphView) {
+      await this.refreshEmbeddedGraphDocument(owner, true);
     }
-
-    if (added === 0) return 0;
-    writeFrontmatterProperty(parsed.frontmatter, this.graphPropertyKeys, "rootNodes", nextRootNodes);
-    const updated = this.serializeFrontmatter(parsed.frontmatter, parsed.body, {
-      hasFrontmatter: parsed.hasFrontmatter,
-      eol: parsed.eol
-    });
-    if (updated !== content) {
-      this.suppressGraphFileReloadUntil = Date.now() + 500;
-      await this.app.vault.modify(graphFile, updated);
-    }
-    return added;
   }
 
   private async removeEmbeddedRootNode(graphPathRaw: string, sourcePathRaw: string): Promise<void> {
-    const graphPath = String(graphPathRaw ?? "").trim();
-    const sourcePath = String(sourcePathRaw ?? "").trim();
-    const graphFile = this.app.vault.getAbstractFileByPath(graphPath);
-    if (!(graphFile instanceof TFile) || !sourcePath) return;
-    const content = await this.app.vault.read(graphFile);
-    const parsed = this.parseFrontmatter(content);
-    const rawRootNodes = this.normalizeFrontmatterStringArray(
-      readFrontmatterPropertyByKey(parsed.frontmatter, this.graphPropertyKeys, "rootNodes")
-    );
-    const nextRootNodes = rawRootNodes.filter((value) => {
-      const resolved = resolveWikiLinkArray(this.app, [value])[0];
-      return resolved?.path !== sourcePath;
-    });
-    if (nextRootNodes.length === rawRootNodes.length) return;
-    writeFrontmatterProperty(parsed.frontmatter, this.graphPropertyKeys, "rootNodes", nextRootNodes);
-    const updated = this.serializeFrontmatter(parsed.frontmatter, parsed.body, {
-      hasFrontmatter: parsed.hasFrontmatter,
-      eol: parsed.eol
-    });
-    if (updated === content) return;
-    await this.app.vault.modify(graphFile, updated);
-    await this.synchronizeEmbeddedRootRemoval(graphFile, sourcePath);
-    this.embeddedGraphStates.delete(graphPath);
-    this.embeddedGraphDocumentStores.delete(graphPath);
-    await this.reloadFromFile();
-  }
-
-  private async synchronizeEmbeddedRootAdditions(graphFile: TFile, files: TFile[]): Promise<void> {
-    const store = new O3GraphDocumentStore(this.app, graphFile, this.graphPropertyKeys);
-    store.beginHydration();
-    let state: O3GraphState;
-    try {
-      state = await store.readState({ cached: false });
-    } finally {
-      store.endHydration();
+    const owner = this.app.vault.getAbstractFileByPath(graphPathRaw);
+    if (!(owner instanceof TFile)) return;
+    const target = this.app.vault.getAbstractFileByPath(sourcePathRaw);
+    if (!(target instanceof TFile)) return;
+    const engine = this.engine;
+    const changed = await new ObsidianGraphRootPropertyMutationHandler(this.app).removeRoot(owner, target, () => this.readGraphFrontmatterFromDisk(owner, true), fm => writableRootProperties(fm, this.graphPropertyKeys, this.defaultRootNodeProperties), () => engine === this.engine && !this.isClosingOrUnloadingGraphView);
+    if (changed && engine === this.engine) {
+      if (this.isFileMode && this.file === owner) await this.reloadFromFile(true);
+      await this.refreshEmbeddedGraphDocument(owner, true, true);
     }
-    let changed = false;
-    for (const file of files) {
-      changed = state.addVisibleRoot(file.path) || changed;
-    }
-    if (changed) {
-      await store.writeState(state, { reason: "badge-expansion" });
-    }
-  }
-
-  private async synchronizeEmbeddedRootRemoval(graphFile: TFile, sourcePath: string): Promise<void> {
-    const store = new O3GraphDocumentStore(this.app, graphFile, this.graphPropertyKeys);
-    store.beginHydration();
-    let state: O3GraphState;
-    try {
-      state = await store.readState({ cached: false });
-    } finally {
-      store.endHydration();
-    }
-    if (state.removeVisibleRoot(sourcePath)) {
-      await store.writeState(state, { reason: "badge-expansion" });
-    }
-  }
-
-  private normalizeFrontmatterStringArray(value: unknown): string[] {
-    if (!Array.isArray(value)) {
-      const single = String(value ?? "").trim();
-      return single ? [single] : [];
-    }
-    return value
-      .map((item) => String(item ?? "").trim())
-      .filter(Boolean);
   }
 
   private removeRootNode(root: string): void {
+    if (this.isFileMode) {
+      if (this.file) {
+        const target = this.app.metadataCache.getFirstLinkpathDest(root, this.file.path);
+        if (target instanceof TFile) void this.removeEmbeddedRootNode(this.file.path, target.path);
+      }
+      return;
+    }
     const next = this.viewStateModel.rootNodes.filter((item) => item !== root);
     if (next.length === this.viewStateModel.rootNodes.length) return;
 
@@ -4329,6 +3781,7 @@ export class BasesGraphView extends FileView {
     }));
 
     this.registerEvent(this.app.workspace.on("active-leaf-change", (_leaf) => {
+      if (_leaf !== this.leaf) this.engine?.releaseShortcuts();
       const file = this.app.workspace.getActiveFile();
       this.highlightActiveNode(file?.path ?? null);
     }));
@@ -4337,8 +3790,16 @@ export class BasesGraphView extends FileView {
       // Intentionally no graph rebuild/replay/reheat on layout changes.
     }));
 
-    this.registerEvent(this.app.metadataCache.on("changed", (file) => {
+    this.registerEvent(this.app.metadataCache.on("changed", (file, data) => {
+      if (file === this.file) {
+        // Invalidate before debounce, including a return to the applied state.
+        const pending = this.ownerRead;
+        this.ownerRead = undefined;
+        if (!pending && this.incompleteExpansionStore !== this.graphDocumentStore
+          && typeof data === "string" && this.graphDocumentStore?.matchesExceptViewport(data)) return;
+      }
       if (!(file instanceof TFile) || isGraphNodeCutHolder(this.app, file.path)) return;
+      this.engine.refreshGanttLenses?.();
       this.engine.reconcileBadgeClipboardMetadata(file);
       if (this.file?.path === file.path && this.hasGraphNoteIdentifier(file) !== this.graphNotePersistenceEnabled) {
         const becomingPersistent = this.hasGraphNoteIdentifier(file);
@@ -4351,7 +3812,7 @@ export class BasesGraphView extends FileView {
       }
       if (this.isLinkTypeDefinitionFile(file)) {
         const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
-        if (frontmatterMatchesIdentifier(frontmatter, this.noteTypeIdentifiers.linkType)) {
+        if (frontmatterMatchesIdentifier(frontmatter, this.noteTypeIdentifiers.linkType, this.app, file.path)) {
           const definition = new O3LinkType(file, frontmatter, this.linkTypePropertyKeys);
           const registered = this.globalLinkTypeRegistry.getByPath(file.path);
           if (this.engine.refreshLinkTypeBadgeIcon(definition, registered)) return;
@@ -4483,11 +3944,12 @@ export class BasesGraphView extends FileView {
         }
         embeddedStateChanged = true;
       } catch (error) {
-        console.error("[GraphView] Failed to persist embedded graph-state rename migration:", error);
+        console.error("[GraphView] Failed to persist embedded graph-state rename migration:");
       }
     }
+    const lensRuntimeChanged = this.engine.refreshOpenLensesAfterRename(oldPath, newPath);
     const wasVisible = this.engine.hasNode(oldPath) || this.engine.hasVisibleNodeForSourcePath(oldPath);
-    if (!stateChanged && !rootNodesChanged && !embeddedStateChanged && !wasVisible) return;
+    if (!stateChanged && !rootNodesChanged && !embeddedStateChanged && !wasVisible && !lensRuntimeChanged) return;
 
     if (stateChanged && this.graphDocumentStore && this.graphState?.loadedFromGraphStateBlock) {
       try {
@@ -4495,7 +3957,7 @@ export class BasesGraphView extends FileView {
         await this.graphDocumentStore.writeState(this.graphState, { reason: "node-position" });
         this.suppressGraphFileReloadUntil = Date.now() + 1500;
       } catch (error) {
-        console.error("[GraphView] Failed to persist graph-state rename migration:", error);
+        console.error("[GraphView] Failed to persist graph-state rename migration:");
       }
     }
 
@@ -4542,18 +4004,11 @@ export class BasesGraphView extends FileView {
   private async updateGraphRootNodesForRenamedPath(graphFile: TFile, oldPath: string, newFile: TFile): Promise<boolean> {
     try {
       let changed = false;
-      await this.app.vault.process(graphFile, (content) => {
+      await queueGraphDocumentMutation(this.app, graphFile.path, () => this.app.vault.process(graphFile, (content) => {
         const parsed = this.parseFrontmatter(content);
-        const configured = hasFrontmatterProperty(parsed.frontmatter, this.graphPropertyKeys, "rootNodeProperties")
-          ? this.collectRootNodePropertyNames(readFrontmatterPropertyByKey(parsed.frontmatter, this.graphPropertyKeys, "rootNodeProperties"))
-          : this.defaultRootNodeProperties;
-        const properties = new Set([
-          this.graphPropertyKeys.rootNodes,
-          DEFAULT_GRAPH_PROPERTY_KEYS.rootNodes,
-          ...configured
-        ].map((property) => String(property ?? "").trim().toLowerCase()).filter((property) => property && property !== NONE_LINK_TYPE.toLowerCase()));
-        for (const [property, value] of Object.entries(parsed.frontmatter)) {
-          if (!properties.has(property.trim().toLowerCase())) continue;
+        for (const property of writableRootProperties(parsed.frontmatter, this.graphPropertyKeys, this.defaultRootNodeProperties)) {
+          if (!Object.prototype.hasOwnProperty.call(parsed.frontmatter, property)) continue;
+          const value = parsed.frontmatter[property];
           const next = renameRootLinkValue(value, {
             oldPath, newPath: newFile.path, sourcePath: graphFile.path,
             resolveLinkpath: (linkpath, sourcePath) => this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null
@@ -4571,12 +4026,10 @@ export class BasesGraphView extends FileView {
         return this.serializeFrontmatter(parsed.frontmatter, parsed.body, {
           hasFrontmatter: parsed.hasFrontmatter, eol: parsed.eol
         });
-      });
+      }));
       return changed;
     } catch (error) {
-      console.error("[GraphView] Failed to update graph root node path after rename:", {
-        graphFile: graphFile.path, oldPath, newPath: newFile.path, error
-      });
+      console.error("[GraphView] Failed to update graph root node path after rename:");
       return false;
     }
   }
@@ -4608,11 +4061,7 @@ export class BasesGraphView extends FileView {
     ].map((path) => String(path ?? "").trim()).filter(Boolean);
     if (changedPaths.length === 0) {
       if ((result?.skipped ?? []).length > 0) {
-        console.warn("[GraphView] Badge-drop relationship mutation skipped; graph will remain source-of-truth driven by note YAML.", {
-          target: request.target?.path,
-          sources: request.sources?.map((source) => source.path) ?? [],
-          skipped: result?.skipped ?? []
-        });
+        console.warn("[GraphView] Badge-drop relationship mutation skipped; graph will remain source-of-truth driven by note YAML.");
       }
       return;
     }
@@ -4724,7 +4173,7 @@ export class BasesGraphView extends FileView {
     if (!(file instanceof TFile)) return false;
     return frontmatterMatchesIdentifier(
       this.app.metadataCache.getFileCache(file)?.frontmatter,
-      this.noteTypeIdentifiers.linkType
+      this.noteTypeIdentifiers.linkType, this.app, file.path
     );
   }
 
@@ -4749,7 +4198,7 @@ export class BasesGraphView extends FileView {
     const isGraphConfigFile = (
       (this.file && file.path === this.file.path)
       || this.isLinkTypeDefinitionFile(file.path)
-      || this.activeGroups.some((group) => group.file.path === file.path)
+      || this.fileModeActiveGroupFiles.some(group => group.path === file.path)
       || this.isConnectedBaseFilterFile(file.path)
     );
     if (
@@ -4782,7 +4231,7 @@ export class BasesGraphView extends FileView {
         await this.handleGraphEvent(event);
       } catch (error) {
         if (this.debugEnabled) {
-          console.warn("Graph event failed, rebuilding graph", error);
+          console.warn("Graph event failed, rebuilding graph");
         }
         this.rebuildGraph();
       }
@@ -4792,13 +4241,13 @@ export class BasesGraphView extends FileView {
   private isRelevantMetadataChangeFile(file: TFile): boolean {
     if (this.file && file.path === this.file.path) return true;
     if (this.isLinkTypeDefinitionFile(file.path)) return true;
-    if (this.activeGroups.some((group) => group.file.path === file.path)) return true;
+    if (this.fileModeActiveGroupFiles.some(group => group.path === file.path)) return true;
     if (this.isConnectedBaseFilterFile(file.path)) return true;
     if (this.isFileMode && this.connectedBaseFilterResult?.filterId && file.extension === "md") return true;
     return this.engine.hasNode(file.path) || this.engine.hasVisibleNodeForSourcePath(file.path);
   }
 
-  private async handleGraphEvent(event: GraphEvent): Promise<void> {
+  private async handleGraphEvent(event: GraphEvent, retryRestore = true): Promise<void> {
     switch (event.type) {
       case "NODE_METADATA_CHANGED": {
         const abstractFile = this.app.vault.getAbstractFileByPath(event.path);
@@ -4850,6 +4299,7 @@ export class BasesGraphView extends FileView {
         return;
       }
       case "LINKTYPE_CHANGED": {
+        if (this.graphNotePersistenceEnabled) return this.reloadFromFile(true);
         await this.loadLinkTypeRegistry();
         this.rebuildGraph();
         return;
@@ -4857,18 +4307,8 @@ export class BasesGraphView extends FileView {
       case "GROUP_CHANGED": {
         const fm = (this.file ? this.app.metadataCache.getFileCache(this.file)?.frontmatter : {}) as Record<string, unknown> | undefined;
         const rawActiveGroups = this.readActiveGroupsValueWithDefaults(fm ?? {});
-        this.loadGroupRegistry(this.currentGraphFiles, rawActiveGroups);
-        this.activeGroups = [];
-        for (const file of resolveWikiLinkArray(this.app, rawActiveGroups)) {
-          const group = this.groupRegistry.get(file.path);
-          if (group) {
-            this.activeGroups.push(group);
-          }
-        }
-        this.groupingRules = this.isFileMode && this.graphState
-          ? this.graphState.getGroupingRules(this.normalizeActiveGroupRules())
-          : this.normalizeActiveGroupRules();
-        this.engine.setGroupingRules(this.groupingRules);
+        this.loadActiveGroups(rawActiveGroups);
+        this.engine.refreshGroupStyles();
         this.updateRelevantProperties();
         this.rebuildGraph();
         return;
@@ -4883,33 +4323,132 @@ export class BasesGraphView extends FileView {
       case "GRAPH_FILE_CHANGED": {
         if (!this.file) return;
         if (event.path !== this.file.path) return;
-        if (this.shouldSuppressGraphFileReload(this.file)) return;
+        const file = this.file;
+        const store = this.graphDocumentStore;
+        if (store) {
+          await this.embeddedGraphStateWriteQueue;
+          if (file !== this.file || store !== this.graphDocumentStore || this.isClosingOrUnloadingGraphView) return;
+          const request = this.ownerRead = {};
+          const path = file.path;
+          const current = () => this.ownerRead === request && file === this.file && path === file.path
+            && store === this.graphDocumentStore && !this.isClosingOrUnloadingGraphView
+            && this.app.vault.getAbstractFileByPath(path) === file;
+          try {
+            const content = await this.app.vault.read(file);
+            if (!current() || (this.incompleteExpansionStore !== store && store.matchesExceptViewport(content))) return;
+            if (this.isFileMode && this.graphNotePersistenceEnabled && this.graphState) {
+              const update = store.expansionUpdate(content);
+              if (update) {
+                this.incompleteExpansionStore = store;
+                try {
+                  await this.applySharedExpansions(update);
+                  if (current()) this.incompleteExpansionStore = undefined;
+                } catch (error) {
+                  // Retry once from Markdown, then leave identical content
+                  // eligible for the next real delivery.
+                  if (current() && retryRestore) await this.handleGraphEvent(event, false);
+                  else if (current()) console.warn("Graph expansion restore interrupted");
+                }
+                return;
+              }
+            }
+          } finally {
+            if (this.ownerRead === request) this.ownerRead = undefined;
+          }
+        } else if (this.shouldSuppressGraphFileReload(file)) return;
         await this.reloadFromFile();
         return;
       }
     }
   }
 
+  private async applySharedExpansions(update: O3GraphState): Promise<void> {
+    const file = this.file;
+    const previous = this.graphState;
+    const selection = this.engine.readGraphTabSelection();
+    const camera = this.engine.getViewportSnapshot();
+    const desired = new Set(update.listExpandedGraphEntries().map(e => e.sourceNodeId + "::" + e.linkType));
+    const retained = new Set<string>();
+    const lenses = update.listExpandedEmbeddedGraphs();
+    const current = () => file === this.file && update === this.graphState && !this.isClosingOrUnloadingGraphView;
+    update.state.viewport = camera;
+    this.graphState = update;
+    this.isHydratingGraphRuntime = true;
+    try {
+      for (const old of previous?.listExpandedEmbeddedGraphs() ?? []) {
+        const next = lenses.find(e => e.originNodeId === old.originNodeId && e.graphPath === old.graphPath);
+        if (JSON.stringify(old) !== JSON.stringify(next)) {
+          if (next && old.linkTypeId && this.engine.reconcileLensChildren?.(old.originNodeId, old, next)) continue;
+          this.engine.collapseEmbeddedGraph(old.originNodeId, old.graphPath, { preserveFocus: Boolean(next) });
+        }
+      }
+      for (const node of this.engine.getRuntimeNodeSnapshots()) {
+        for (const [property, status] of Object.entries(node.badges)) {
+          if (status !== "expanded" || !this.engine.hasNode(node.nodeId)) continue;
+          const key = node.nodeId + "::" + property;
+          if (desired.has(key)) retained.add(key);
+          else if (this.engine.isParentExpansionActive(node.nodeId, property)) {
+            this.engine.collapseParentLinks(node.nodeId, property);
+            this.setExpandedParentVisibility(node.path, property, false);
+          } else this.engine.toggleExpansion(node.path, property, { persist: false, sourceNodeId: node.nodeId });
+        }
+      }
+      this.replayPersistedBadgeExpansions(retained);
+      await this.restoreEmbeddedGraphExpansions(current, true);
+      if (current()) {
+        this.engine.restoreGraphTabSelection(selection);
+        this.engine.restoreGraphTabLayout({ viewport: camera, pins: [], lenses: [] });
+      }
+    } finally {
+      if (update === this.graphState) this.isHydratingGraphRuntime = false;
+    }
+  }
+
+  private nonRootMembers(membership: ProjectMembership): TFile[] {
+    if (!this.defaultLenses || membership.bases.files.length) return membership.bases.files;
+    return membership.files.slice(membership.roots.files.length);
+  }
+
+  async refreshDefaultLenses(changed: TFile): Promise<void> {
+    if (!this.isFileMode || !this.file || !this.projectMembership || this.graphNotePersistenceEnabled) return;
+    const related = this.projectMembership.sources.get(changed.path)?.some(source => source.kind === "lens")
+      || changed === this.file || Array.from(this.defaultLenses?.members(this.file) ?? []).some(member => member.file === changed);
+    if (related && await this.refreshConnectedBaseFilterFiles()) this.rebuildGraph(this.currentGraphFiles);
+  }
+
+  public getProjectMembership(): ProjectMembership | null { return this.projectMembership; }
+
   private async refreshConnectedBaseFilterFiles(): Promise<boolean> {
     if (!this.isFileMode || !this.file) return false;
+    const owner = this.file;
+    const ownerPath = owner.path;
+    const hydrationToken = this.graphHydrationToken;
+    const request = {};
+    this.refreshRequest = request;
     const beforeSignature = this.buildFilePathSignature(this.fileModeFilterFiles);
-    const fm = (this.app.metadataCache.getFileCache(this.file)?.frontmatter ?? {}) as Record<string, unknown>;
+    const beforeRoots = this.buildFilePathSignature(this.fileModeRootFiles);
+    const fm = (this.app.metadataCache.getFileCache(owner)?.frontmatter ?? {}) as Record<string, unknown>;
     const connectedBaseFilter = readFrontmatterPropertyByKey(fm, this.graphPropertyKeys, "connectedBaseFilter");
-    this.connectedBaseFilterResult = await this.baseViewFilterResolver.resolveAll(connectedBaseFilter, this.file);
+    const membership = await resolveProjectMembership(this.app, owner, fm, this.graphPropertyKeys, this.defaultRootNodeProperties, this.baseViewFilterResolver, undefined, this.defaultLenses, this.noteTypeIdentifiers.graph);
+    if (this.file !== owner || owner.path !== ownerPath || request !== this.refreshRequest || hydrationToken !== this.graphHydrationToken || !this.isFileMode || this.isClosingOrUnloadingGraphView) return false;
+    this.projectMembership = membership;
+    this.fileModeRootFiles = membership.roots.files;
+    this.activeRootNodeProperties = membership.roots.propertyNames;
+    this.connectedBaseFilterResult = membership.bases;
     this.reportConnectedBaseFilterResult(connectedBaseFilter);
-    this.fileModeFilterFiles = this.connectedBaseFilterResult.files;
-    this.currentGraphFiles = this.mergeGraphFiles(this.fileModeRootFiles, this.fileModeFilterFiles);
+    this.fileModeFilterFiles = this.nonRootMembers(membership);
+    this.currentGraphFiles = membership.files;
     this.dependencyWatcher.updateDependencies({
       graphFile: this.file,
       linkTypeFiles: this.globalLinkTypeRegistry.getAll().map((lt) => lt.file),
-      groupFiles: this.activeGroups.map((g) => g.file),
+      groupFiles: this.fileModeActiveGroupFiles,
       baseFilterFiles: this.connectedBaseFilterResult.baseFiles,
       nodeFiles: this.currentGraphFiles,
       linkTypeFolder: this.linkTypeFolder,
       watchedProperties: [
         ...this.getAllRuntimeLinkTypeDefinitions().flatMap((definition) => definition.properties),
         ...this.visibleLinkTypes,
-        ...this.activeGroups.map((g) => String(g.property ?? "").trim()),
+        ...this.groupingRules.map((g) => String(g.property ?? "").trim()),
         this.graphPropertyKeys.rootNodeProperties,
         this.graphPropertyKeys.graphBackgroundColor,
         DEFAULT_GRAPH_PROPERTY_KEYS.rootNodeProperties
@@ -4917,7 +4456,7 @@ export class BasesGraphView extends FileView {
       metadataCache: this.app.metadataCache
     });
     const afterSignature = this.buildFilePathSignature(this.fileModeFilterFiles);
-    return beforeSignature !== afterSignature;
+    return beforeSignature !== afterSignature || beforeRoots !== this.buildFilePathSignature(this.fileModeRootFiles);
   }
 
   private buildFilePathSignature(files: TFile[]): string {
@@ -4955,15 +4494,7 @@ export class BasesGraphView extends FileView {
     const signature = `${result.filterId ?? ""}|${message}`;
     if (signature === this.lastConnectedBaseFilterMessage) return;
     this.lastConnectedBaseFilterMessage = signature;
-    console.warn("[GraphView] Connected Base filter issue", {
-      rawValue,
-      filterId: result.filterId,
-      baseFiles: result.baseFiles.map((file) => file.path),
-      connections: result.results,
-      source: result.source,
-      files: result.files.length,
-      message
-    });
+    console.warn("[GraphView] Connected Base filter issue");
     new Notice(message);
   }
 
@@ -5004,9 +4535,28 @@ export class BasesGraphView extends FileView {
     options?: { isFinal?: boolean }
   ): void {
     if (!this.graphState) return;
+    if (this.isClosingOrUnloadingGraphView || this.isHydratingGraphRuntime || isGraphNodeCutActive(this.app)) return;
+    if (!this.file || !this.graphDocumentStore || !this.canWriteGraphState("viewport")) return;
     const changed = this.updateGraphStateViewport(viewport);
     if (!changed) return;
-    this.scheduleViewportStateWrite(options?.isFinal === true);
+    const state = this.graphState;
+    const camera = state.state.viewport;
+    if (!camera) return;
+    const source = this.file.path;
+    const create = state.loadedFromGraphStateBlock ? undefined : (content: string) =>
+      !state.loadedFromGraphStateBlock && frontmatterMatchesIdentifier(
+        this.parseFrontmatter(content).frontmatter, this.noteTypeIdentifiers.graph, this.app, source);
+    const commit = this.graphDocumentStore.captureNavigation(this.file, camera, create);
+    if (!commit) return;
+    this.pendingNavigation = async () => {
+      if (isGraphNodeCutActive(this.app)) return;
+      if (await commit()) state.loadedFromGraphStateBlock = true;
+    };
+    if (this.viewportPersistTimer !== null) window.clearTimeout(this.viewportPersistTimer);
+    if (options?.isFinal) void this.flushPendingViewportStateWrite();
+    else this.viewportPersistTimer = window.setTimeout(() => {
+      void this.flushPendingViewportStateWrite();
+    }, this.viewportPersistDelayMs);
   }
 
   private updateGraphStateViewport(viewport: { x: number; y: number; zoom: number }): boolean {
@@ -5083,41 +4633,6 @@ export class BasesGraphView extends FileView {
     void this.writeGraphState("link-type-menu");
   }
 
-  private scheduleGroupingStateWrite(): void {
-    if (!this.isFileMode || !this.graphNotePersistenceEnabled) return;
-    if (this.isClosingOrUnloadingGraphView || this.isHydratingGraphRuntime) return;
-    if (!this.hasCompletedInitialGraphRuntimeHydration) return;
-    const state = this.graphState;
-    const store = this.graphDocumentStore;
-    if (!state || !store) return;
-    // Update only after an explicit UI edit. Hydration must never create an override.
-    state.setGroupingRules(this.groupingRules);
-    if (this.groupingPersistTimer !== null) window.clearTimeout(this.groupingPersistTimer);
-    // Capture the owner so a following Graph Tab cannot write into the next note.
-    this.pendingGroupingWrite = async () => {
-      try {
-        if (this.graphState === state) this.suppressGraphFileReloadUntil = Date.now() + 2000;
-        const wrote = await store.writeState(state, { reason: "graph-settings" });
-        if (wrote) state.loadedFromGraphStateBlock = true;
-      } catch (error) {
-        console.error("Failed to write graph grouping rules:", error);
-      }
-    };
-    this.groupingPersistTimer = window.setTimeout(() => {
-      void this.flushGroupingStateWrite();
-    }, 250);
-  }
-
-  private async flushGroupingStateWrite(): Promise<void> {
-    if (this.groupingPersistTimer !== null) {
-      window.clearTimeout(this.groupingPersistTimer);
-      this.groupingPersistTimer = null;
-    }
-    const write = this.pendingGroupingWrite;
-    this.pendingGroupingWrite = null;
-    if (write) await write();
-  }
-
   private async handleGraphSettingsChanged(settings: GraphSimulationSettings): Promise<void> {
     if (this.isClosingOrUnloadingGraphView) return;
     this.graphSettings = { ...settings };
@@ -5130,7 +4645,7 @@ export class BasesGraphView extends FileView {
           this.suppressGraphFileReloadUntil = Date.now() + 1500;
         }
       } catch (e) {
-        console.error("Failed to write graph simulation settings:", e);
+        console.error("Failed to write graph simulation settings:");
       }
       return;
     }
@@ -5138,38 +4653,17 @@ export class BasesGraphView extends FileView {
     this.persistGraphSettingsToConfig();
   }
 
-  private scheduleViewportStateWrite(immediate = false): void {
-    if (this.viewportPersistTimer !== null) {
-      window.clearTimeout(this.viewportPersistTimer);
-      this.viewportPersistTimer = null;
+  private async flushPendingViewportStateWrite(): Promise<void> {
+    if (this.viewportPersistTimer != null) window.clearTimeout(this.viewportPersistTimer);
+    this.viewportPersistTimer = null;
+    const commit = this.pendingNavigation;
+    this.pendingNavigation = undefined;
+    if (commit) {
+      this.navigationWrite = commit().catch(error => {
+        console.error("Failed to save Graph viewport:");
+      });
     }
-
-    if (immediate) {
-      void this.writeGraphState("viewport");
-      return;
-    }
-
-    this.viewportPersistTimer = window.setTimeout(() => {
-      this.viewportPersistTimer = null;
-      void this.writeGraphState("viewport");
-    }, this.viewportPersistDelayMs);
-  }
-
-  private flushPendingViewportStateWrite(): void {
-    if (this.viewportPersistTimer !== null) {
-      window.clearTimeout(this.viewportPersistTimer);
-      this.viewportPersistTimer = null;
-    }
-    if (this.graphState && this.canWriteGraphState("viewport")) {
-      void this.writeGraphState("viewport");
-    }
-  }
-
-  private cancelPendingViewportStateWrite(): void {
-    if (this.viewportPersistTimer !== null) {
-      window.clearTimeout(this.viewportPersistTimer);
-      this.viewportPersistTimer = null;
-    }
+    await this.navigationWrite;
   }
 
   async migrateGraphStateToCurrentLayout(): Promise<boolean> {
@@ -5284,7 +4778,7 @@ export class BasesGraphView extends FileView {
       .trim() || "Graph Export";
   }
 
-  private async writeGraphState(reason: O3GraphDocumentWriteReason): Promise<void> {
+  private async writeGraphState(reason: O3GraphDocumentWriteReason, badge?: import("./GraphExpansionMerge").GraphEdit["badge"], current?: () => boolean): Promise<void> {
     if (isGraphNodeCutActive(this.app)) return;
     if (this.isClosingOrUnloadingGraphView) return;
     if (this.isHydratingGraphRuntime) return;
@@ -5295,14 +4789,11 @@ export class BasesGraphView extends FileView {
     if (!this.graphState.loadedFromGraphStateBlock && reason === "note-truth-reconciliation") {
       return;
     }
-    if (
-      this.file
-      && !await this.isPersistentGraphNotePath(this.file.path)
-      && !this.graphState.loadedFromGraphStateBlock
-    ) {
-      return;
-    }
-    if (isGraphNodeCutActive(this.app)) return;
+    const store = this.graphDocumentStore;
+    const file = this.file;
+    // Capture the engine snapshot synchronously. The atomic callback verifies
+    // persistence against the current frontmatter even for a first block.
+    if (!file || this.graphState.file !== file) return;
     if (!this.canWriteGraphState(reason)) return;
     try {
       if (this.engine) {
@@ -5316,8 +4807,14 @@ export class BasesGraphView extends FileView {
       }
       this.suppressGraphFileReloadUntil = Date.now() + 2000;
       const wasNewGraphNoteState = !this.graphState.loadedFromGraphStateBlock;
-      const wrote = await this.graphDocumentStore.writeState(this.graphState, { reason });
-      if (wrote) {
+      const wrote = await store.writeState(this.graphState, {
+        reason, badge, persistent: text => this.persistentOwner(text), current: () => (!current || current()) && store === this.graphDocumentStore && file === this.file
+      });
+      if (!wrote && current && this.graphDocumentStore === store && this.file === file) {
+        await this.applySharedExpansions(await store.readState({ cached: false }));
+        return;
+      }
+      if (wrote && this.graphDocumentStore === store && this.file === file) {
         this.graphState.loadedFromGraphStateBlock = true;
         this.suppressGraphFileReloadUntil = Date.now() + 1500;
         if (wasNewGraphNoteState && this.graphNotePersistenceEnabled) {
@@ -5325,7 +4822,9 @@ export class BasesGraphView extends FileView {
         }
       }
     } catch (e) {
-      console.error("Failed to write graph state:", e);
+      if (current && this.graphDocumentStore === store && this.file === file)
+        await this.applySharedExpansions(await store.readState({ cached: false }));
+      console.error("Failed to write graph state:");
     }
   }
 
@@ -5340,18 +4839,12 @@ export class BasesGraphView extends FileView {
     if (reason === "manual-migration") return true;
     if (!this.hasCompletedInitialGraphRuntimeHydration) {
       if (this.debugEnabled) {
-        console.warn("[GraphView] Blocked graph-state write before initial runtime hydration completed.", {
-          graphFile: this.file?.path ?? null,
-          reason
-        });
+        console.warn("[GraphView] Blocked graph-state write before initial runtime hydration completed.");
       }
       return false;
     }
     if (!this.graphState.loadedFromGraphStateBlock && !this.graphNotePersistenceEnabled && reason !== "badge-expansion" && reason !== "lens-state") {
-      console.warn("[GraphView] Blocked automatic graph-state write because no readable o3graph block was loaded.", {
-        graphFile: this.file?.path ?? null,
-        reason
-      });
+      console.warn("[GraphView] Blocked automatic graph-state write because no readable o3graph block was loaded.");
       return false;
     }
     return true;
@@ -5360,7 +4853,7 @@ export class BasesGraphView extends FileView {
   private hasGraphNoteIdentifier(file: TFile): boolean {
     return frontmatterMatchesIdentifier(
       this.app.metadataCache.getFileCache(file)?.frontmatter,
-      this.noteTypeIdentifiers.graph
+      this.noteTypeIdentifiers.graph, this.app, file.path
     );
   }
 
@@ -5394,12 +4887,7 @@ export class BasesGraphView extends FileView {
     }
 
     if (!this.graphStateWriteSkippedForEmptySnapshot || this.debugEnabled) {
-      console.warn("[GraphView] Skipped empty graph-state write to protect graph note data.", {
-        existingNodeCount,
-        configuredRootCount,
-        configuredFilterCount,
-        currentGraphFileCount
-      });
+      console.warn("[GraphView] Skipped empty graph-state write to protect graph note data.");
     }
     this.graphStateWriteSkippedForEmptySnapshot = true;
     return false;
@@ -5421,19 +4909,13 @@ export class BasesGraphView extends FileView {
     const missing = Array.from(requiredPaths).filter((path) => !snapshotPaths.has(path));
     if (missing.length === 0) return true;
 
-    console.warn("[GraphView] Skipped graph-state write because runtime snapshots are missing configured core nodes.", {
-      graphFile: this.file?.path ?? null,
-      missing,
-      snapshotCount: snapshots.length,
-      requiredCoreCount: requiredPaths.size
-    });
+    console.warn("[GraphView] Skipped graph-state write because runtime snapshots are missing configured core nodes.");
     return false;
   }
 
   private haveConfiguredRootNodesChanged(file: TFile, currentPaths: string[]): boolean {
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
     const resolution = this.resolveRootNodeFilesFromGraphFrontmatter(frontmatter, file);
-    if (!resolution.usesConfiguredProperties) return false;
     const nextPaths = new Set(resolution.files.map((root) => root.path));
     const previousPaths = new Set(currentPaths);
     return nextPaths.size !== previousPaths.size
@@ -5525,10 +5007,7 @@ export class BasesGraphView extends FileView {
       this.engine.updateNode(normalizedPath, nextMetadata);
     } catch (error) {
       if (this.debugEnabled) {
-        console.warn("[GraphView] Failed to refresh visible node metadata", {
-          path: normalizedPath,
-          error
-        });
+        console.warn("[GraphView] Failed to refresh visible node metadata");
       }
     }
 
@@ -5637,16 +5116,10 @@ export class BasesGraphView extends FileView {
       this.scheduleNoteTruthReconciliation();
     } catch (error) {
       if (this.debugEnabled) {
-        console.warn("Incremental update failed, rebuilding graph", error);
+        console.warn("Incremental update failed, rebuilding graph");
       }
       this.rebuildGraph();
     }
-  }
-
-  private formatIdentifierFrontmatterValue(identifier: NoteTypeIdentifierSettings[keyof NoteTypeIdentifierSettings]): string {
-    const value = identifierFrontmatterValue(identifier);
-    if (typeof value === "boolean") return value ? "true" : "false";
-    return JSON.stringify(String(value ?? ""));
   }
 
   private collectFrontmatterLinksByTypeForMetadata(
@@ -5659,8 +5132,8 @@ export class BasesGraphView extends FileView {
 
     if (frontmatterLinks.length > 0) {
       for (const link of frontmatterLinks) {
-        const rawKey = String((link as Record<string, unknown>).key ?? "").trim();
-        const linkText = String((link as Record<string, unknown>).link ?? "").trim();
+        const rawKey = String(link.key ?? "").trim();
+        const linkText = String(link.link ?? "").trim();
         if (!rawKey || !linkText) continue;
         const target = this.app.metadataCache.getFirstLinkpathDest(linkText, file.path);
         if (!target) continue;
@@ -5722,7 +5195,6 @@ export class BasesGraphView extends FileView {
       activeLinkTypes: [...this.selectedLinkTypes],
       linkTypeConfig: this.cloneLinkTypeConfigState(this.viewStateModel.linkTypeConfig),
       expandedParents: this.expandedParents.map(item => ({ origin: item.origin, linkTypes: { ...item.linkTypes } })),
-      groupingRules: this.groupingRules.map(rule => ({ ...rule })),
       graphSettings: {
         ...this.graphSettings,
         layoutId: this.layoutId,
@@ -5730,15 +5202,16 @@ export class BasesGraphView extends FileView {
       }
     };
 
-    const baseViewState = (super.getViewState?.() ?? {}) as Record<string, unknown>;
-    const baseInnerState = (
-      baseViewState.state && typeof baseViewState.state === "object"
-        ? (baseViewState.state as Record<string, unknown>)
-        : {}
-    );
+    // Some hosts expose leaf-style hooks on the view prototype outside the public API.
+    const getHostState: unknown = Reflect.get(EditableFileView.prototype, "getViewState", this);
+    const hostState: unknown = typeof getHostState === "function" ? getHostState.call(this) : undefined;
+    const baseViewState = hostState && typeof hostState === "object" ? hostState : {};
+    const inner = "state" in baseViewState ? baseViewState.state : undefined;
+    const baseInnerState = inner && typeof inner === "object" ? inner : {};
     const mergedInnerState = {
+      ...(boundFilePath ? { file: boundFilePath } : {}),
       ...baseInnerState,
-      ...StateManager.serializeState(graphState)
+      ...this.serializePresentation(graphState, baseInnerState)
     };
     return {
       ...baseViewState,
@@ -5751,11 +5224,15 @@ export class BasesGraphView extends FileView {
 
   async setViewState(state: unknown, ...rest: unknown[]): Promise<void> {
     const payload = this.unwrapLeafViewStatePayload(state);
-    await super.setViewState(state, ...rest);
+    const setHostState: unknown = Reflect.get(EditableFileView.prototype, "setViewState", this);
+    if (typeof setHostState === "function") await setHostState.call(this, state, ...rest);
     this.applyFileBindingFromState(payload);
     this.refreshLeafHeader();
 
     const cloned = StateManager.cloneState(payload);
+    if (this.projectSelection && this.file === this.projectSelection.owner) {
+      cloned.activeLinkTypes = this.projectSelection.selected.map(d => d.property);
+    }
     this.viewStateModel = cloned;
 
     this.selectedLinkTypes = this.normalizeStoredLinkTypeArray(cloned.activeLinkTypes ?? []);
@@ -5770,7 +5247,6 @@ export class BasesGraphView extends FileView {
       this.hasRuntimeLinkTypePhysicsChanges = true;
     }
 
-    this.groupingRules = this.normalizeGroupingRules(cloned.groupingRules ?? []);
     this.expandedParents = this.normalizeExpandedParentsState(cloned.expandedParents ?? []);
 
     const nextSettings = cloned.graphSettings ?? {};
@@ -5825,7 +5301,7 @@ export class BasesGraphView extends FileView {
       this.engine.setSelectedLinkTypes(this.selectedLinkTypes);
       this.engine.setAllLinkTypeSemantics(this.linkTypeSemantics);
       this.engine.setLinkTypePhysics(this.linkTypePhysics);
-      this.engine.setGroupingRules(this.groupingRules);
+      this.engine.refreshGroupStyles();
       this.engine.setSimulationSettings(this.graphSettings);
       this.engine.setLayout(this.layoutId);
       this.engine.setHideNodesWithoutSelectedLinkTypes(this.hideNodesWithoutSelectedLinkTypes);
@@ -5859,84 +5335,6 @@ export class BasesGraphView extends FileView {
     const leaf = this.leaf as unknown as { updateHeader?: () => void };
     if (typeof leaf.updateHeader === "function") {
       leaf.updateHeader();
-    }
-    window.requestAnimationFrame(() => this.installHeaderFileMenuHandlers());
-  }
-
-  private installHeaderFileMenuHandlers(): void {
-    const target = this.resolveHeaderFileMenuTarget();
-    if (!target || target === this.headerMenuTarget) return;
-    this.uninstallHeaderFileMenuHandlers();
-    this.headerMenuTarget = target;
-    setStyle(target, "cursor", "pointer");
-    target.title = this.file ? `File menu: ${this.file.path}` : "File menu";
-    target.addEventListener("click", this.onHeaderMenuClickBound);
-    target.addEventListener("contextmenu", this.onHeaderMenuContextMenuBound);
-  }
-
-  private uninstallHeaderFileMenuHandlers(): void {
-    if (!this.headerMenuTarget) return;
-    this.headerMenuTarget.removeEventListener("click", this.onHeaderMenuClickBound);
-    this.headerMenuTarget.removeEventListener("contextmenu", this.onHeaderMenuContextMenuBound);
-    this.headerMenuTarget = null;
-  }
-
-  private resolveHeaderFileMenuTarget(): HTMLElement | null {
-    const leafEl = this.containerEl.closest(".workspace-leaf");
-    const target = leafEl?.querySelector<HTMLElement>(".view-header-title-container, .view-header-title");
-    return target ?? null;
-  }
-
-  private onHeaderMenuClick(event: MouseEvent): void {
-    if (!this.file) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const menu = new Menu();
-    const file = this.file;
-    menu.addItem((item) => {
-      item
-        .setTitle("Rename graph note")
-        .setIcon("pencil")
-        .onClick(() => {
-          void this.renameGraphNoteFromHeader(file);
-        });
-    });
-    if (!this.graphTabMode) menu.addItem((item) => {
-      item
-        .setTitle("Open as Markdown")
-        .setIcon("document")
-        .onClick(() => {
-          void this.switchToMarkdownView();
-        });
-    });
-    menu.showAtMouseEvent(event);
-  }
-
-  private async renameGraphNoteFromHeader(file: TFile): Promise<void> {
-    const currentName = file.basename;
-    const nextNameRaw = await RenameGraphNoteModal.prompt(this.app, currentName);
-    if (nextNameRaw === null) return;
-    const nextName = String(nextNameRaw ?? "").trim();
-    if (!nextName || nextName === currentName) return;
-    if (/[\\/:*?"<>|]/.test(nextName)) {
-      new Notice("File name contains invalid characters.");
-      return;
-    }
-    const folderPath = file.parent?.path && file.parent.path !== "/" ? file.parent.path : "";
-    const nextPath = `${folderPath ? `${folderPath}/` : ""}${nextName}.md`;
-    if (nextPath === file.path) return;
-    if (this.app.vault.getAbstractFileByPath(nextPath)) {
-      new Notice("A file with that name already exists.");
-      return;
-    }
-    try {
-      await this.app.fileManager.renameFile(file, nextPath);
-      this.file = file;
-      this.filePath = file.path;
-      this.refreshLeafHeader();
-    } catch (error) {
-      console.error("[GraphView] Failed to rename graph note:", error);
-      new Notice("Failed to rename graph note.");
     }
   }
 
@@ -6170,38 +5568,12 @@ export class BasesGraphView extends FileView {
     return list;
   }
 
-  private normalizeGroupingRules(raw: unknown): GroupRule[] {
-    return normalizeGraphGroupingRules(raw);
-  }
-
-  private normalizeActiveGroupRules(): GroupRule[] {
-    return this.normalizeGroupingRules(
-      this.activeGroups.map((group) => ({
-        property: group.property,
-        operator: group.operator,
-        ...(group.operator === "exists" ? {} : { value: String(group.value ?? "") }),
-        color: group.color,
-        colorExplicit: group.colorExplicit,
-        ...(group.icon ? { icon: group.icon, iconSourcePath: group.file.path } : {})
-      }))
-    );
-  }
-
   private refreshGroupingMetadataCache(files: TFile[]): void {
     const next = new Map<string, Record<string, unknown>>();
-    const propertySet = new Set<string>();
-
-    for (const file of files) {
-      const metadata = this.readNodeMetadataForGrouping(file);
-      next.set(file.path, metadata);
-      for (const key of Object.keys(metadata)) {
-        propertySet.add(key);
-      }
-    }
+    for (const file of files) next.set(file.path, this.readNodeMetadataForGrouping(file));
 
     this.nodeMetadataCache = next;
     this.pendingMetadataDiffSnapshots.clear();
-    this.availableGroupingProperties = Array.from(propertySet).sort((a, b) => a.localeCompare(b));
   }
 
   private refreshNodeLinkCache(files: TFile[]): void {
@@ -6381,24 +5753,13 @@ export class BasesGraphView extends FileView {
       out.push(target.path);
     }
     for (const link of frontmatterLinks) {
-      const linkText = String((link as Record<string, unknown>).link ?? "").trim();
+      const linkText = String(link.link ?? "").trim();
       if (!linkText) continue;
       const target = this.app.metadataCache.getFirstLinkpathDest(linkText, file.path);
       if (!target) continue;
       out.push(target.path);
     }
     return out;
-  }
-
-  private normalizeFolderPath(raw: string): string {
-    return String(raw ?? "").trim().replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
-  }
-
-  private isPathInFolder(filePath: string, folderPath: string): boolean {
-    const normalizedFilePath = String(filePath ?? "").trim().replace(/\\/g, "/");
-    const normalizedFolderPath = this.normalizeFolderPath(folderPath);
-    if (!normalizedFilePath || !normalizedFolderPath) return false;
-    return normalizedFilePath.startsWith(`${normalizedFolderPath}/`);
   }
 
   private readNodeMetadataForGrouping(file: TFile): Record<string, unknown> {
@@ -6431,64 +5792,7 @@ export class BasesGraphView extends FileView {
     }
     if (!metadata) return null;
 
-    let color: string | undefined;
-    let icon: string | undefined;
-    let iconSourcePath: string | undefined;
-
-    for (const rule of this.groupingRules) {
-      const rawValue = this.readFrontmatterValueCaseInsensitive(metadata, rule.property);
-      let matches = false;
-      if (rule.operator === "exists") {
-        matches = rawValue !== undefined && rawValue !== null && !(typeof rawValue === "string" && rawValue.trim() === "");
-      } else {
-        const expected = String(rule.value ?? "");
-        if (!expected) continue;
-        matches = rule.operator === "equals"
-          ? this.matchesGroupingEquals(rawValue, expected)
-          : this.matchesGroupingContains(rawValue, expected);
-      }
-      if (!matches) continue;
-
-      if (color === undefined && rule.colorExplicit) {
-        color = rule.color;
-      }
-      if (icon === undefined && rule.icon) {
-        icon = rule.icon;
-        iconSourcePath = rule.iconSourcePath;
-      }
-      if (color !== undefined && icon !== undefined) break;
-    }
-
-    if (color === undefined && icon === undefined) return null;
-    return {
-      ...(color !== undefined ? { color } : {}),
-      ...(icon !== undefined ? { icon, iconSourcePath } : {})
-    };
-  }
-
-  private readFrontmatterValueCaseInsensitive(frontmatter: Record<string, unknown>, property: string): unknown {
-    const target = String(property ?? "").trim().toLowerCase();
-    if (!target) return undefined;
-    for (const [key, value] of Object.entries(frontmatter ?? {})) {
-      if (String(key ?? "").trim().toLowerCase() === target) {
-        return value;
-      }
-    }
-    return undefined;
-  }
-
-  private matchesGroupingEquals(rawValue: unknown, expected: string): boolean {
-    if (Array.isArray(rawValue)) {
-      return rawValue.some(item => String(item ?? "") === expected);
-    }
-    return String(rawValue ?? "") === expected;
-  }
-
-  private matchesGroupingContains(rawValue: unknown, expected: string): boolean {
-    if (Array.isArray(rawValue)) {
-      return rawValue.some(item => String(item ?? "").includes(expected));
-    }
-    return String(rawValue ?? "").includes(expected);
+    return evaluateStyle(this.groupingRules, metadata);
   }
 
   private readAllPersistedGraphState(): unknown {
@@ -6502,7 +5806,6 @@ export class BasesGraphView extends FileView {
       linkTypeSemantics: this.readLocalStorageValue("linkTypeSemantics") ?? this.config?.get("linkTypeSemantics"),
       linkTypePhysics: this.readLocalStorageValue("linkTypePhysics") ?? this.config?.get("linkTypePhysics"),
       expandedParents: this.readLocalStorageValue("expandedParents") ?? this.config?.get("expandedParents"),
-      groupingRules: this.config?.get("groupingRules"),
       graphSettings: this.config?.get("graphSettings"),
       layoutId: this.config?.get("layoutId"),
       repulsionStrength: this.config?.get("repulsionStrength"),
@@ -6603,16 +5906,6 @@ export class BasesGraphView extends FileView {
       ...this.viewStateModel,
       activeLinkTypes: [...this.selectedLinkTypes],
       expandedParents: this.expandedParents.map((e) => ({ origin: e.origin, linkTypes: { ...e.linkTypes } })),
-      groupingRules: this.groupingRules
-        .filter((rule) => rule.operator === "equals" || rule.operator === "contains")
-        .map((rule) => ({
-          property: rule.property,
-          operator: rule.operator,
-          value: String(rule.value ?? ""),
-          color: rule.color,
-          colorExplicit: rule.colorExplicit,
-          ...(rule.icon ? { icon: rule.icon, iconSourcePath: rule.iconSourcePath } : {})
-        })),
       graphSettings: {
         ...this.graphSettings,
         layoutId: this.layoutId,
@@ -6890,7 +6183,7 @@ export class BasesGraphView extends FileView {
     }
   }
 
-  private replayPersistedBadgeExpansions(): void {
+  private replayPersistedBadgeExpansions(alreadyOpen = new Set<string>()): void {
     if (!this.graphState) return;
     const expandedEntries = this.graphState.listExpandedGraphEntries();
     const pending = expandedEntries.map((e) => ({
@@ -6913,13 +6206,13 @@ export class BasesGraphView extends FileView {
         const linkType = String(item.linkType ?? "").trim();
         const runtimeSourceNodeId = this.engine.hasNode(sourceNodeId)
           ? sourceNodeId
-          : this.engine.getVisibleNodeIdForSourcePath(sourcePath);
+          : sourceNodeId.startsWith("__o3dup__::") ? undefined : this.engine.uniqueOuterSource(sourcePath);
         if (!runtimeSourceNodeId) {
           nextRemaining.push(item);
           continue;
         }
         const replayKey = `${runtimeSourceNodeId}::${linkType}`;
-        if (replayed.has(replayKey)) continue;
+        if (replayed.has(replayKey) || alreadyOpen.has(replayKey)) continue;
         const activeLinkType = this.activeLinkTypes.find((candidate) =>
           String(candidate.property ?? "").trim().toLowerCase() === linkType.toLowerCase()
         );
@@ -7022,7 +6315,7 @@ export class BasesGraphView extends FileView {
 
   private renderError(container: HTMLElement, error: unknown) {
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    console.error("[BasesGraphView] runtime error", error);
+    console.error("[BasesGraphView] runtime error");
 
     if (!this.errorEl) {
       this.errorEl = container.createDiv();
@@ -7222,13 +6515,22 @@ export class BasesGraphView extends FileView {
     }
   }
 
+  // Keep the destination's raw legacy payload, never a normalized or runtime rule list.
+  private serializePresentation(state: Partial<GraphViewState>, previous: unknown) {
+    const next: Partial<GraphViewState> = StateManager.serializeState(state);
+    delete next.groupingRules;
+    if (previous && typeof previous === "object" && "groupingRules" in previous)
+      return { ...next, groupingRules: previous.groupingRules };
+    return next;
+  }
+
   private persistStateToLocalStorage() {
     const key = this.resolvePersistenceKey();
     this.persistenceKey = key;
     this.syncViewStateModelFromRuntime();
 
     try {
-      saveGraphLocalStorage(this.app, this.storageKey(key, "graphState"), JSON.stringify(StateManager.serializeState(this.viewStateModel)));
+      saveGraphLocalStorage(this.app, this.storageKey(key, "graphState"), JSON.stringify(this.serializePresentation(this.viewStateModel, this.readLocalStorageValue("graphState"))));
 
       this.debug("persistStateToLocalStorage", {
         key,
@@ -7324,7 +6626,7 @@ export class BasesGraphView extends FileView {
       return;
     }
 
-    this.config?.set("graphState", StateManager.serializeState(this.viewStateModel));
+    this.config?.set("graphState", this.serializePresentation(this.viewStateModel, this.config?.get("graphState")));
     this.lastPersistedLinkTypeSignature = signature;
     this.debug("persistLinkTypesToConfig:write", {
       immediate,
@@ -7346,7 +6648,7 @@ export class BasesGraphView extends FileView {
       return;
     }
 
-    this.config.set("graphState", StateManager.serializeState(this.viewStateModel));
+    this.config.set("graphState", this.serializePresentation(this.viewStateModel, this.config?.get("graphState")));
     this.lastPersistedLinkTypeSemanticsSignature = signature;
     this.hasRuntimeLinkTypeSemanticChanges = false;
     this.debug("persistLinkTypeSemanticsToConfig:write", {
@@ -7369,7 +6671,7 @@ export class BasesGraphView extends FileView {
       return;
     }
 
-    this.config.set("graphState", StateManager.serializeState(this.viewStateModel));
+    this.config.set("graphState", this.serializePresentation(this.viewStateModel, this.config?.get("graphState")));
     this.lastPersistedLinkTypePhysicsSignature = signature;
     this.hasRuntimeLinkTypePhysicsChanges = false;
     this.debug("persistLinkTypePhysicsToConfig:write", {
@@ -7392,7 +6694,7 @@ export class BasesGraphView extends FileView {
       return;
     }
 
-    this.config.set("graphState", StateManager.serializeState(this.viewStateModel));
+    this.config.set("graphState", this.serializePresentation(this.viewStateModel, this.config?.get("graphState")));
     this.lastPersistedExpandedParentsSignature = signature;
     this.hasRuntimeExpandedParentChanges = false;
     this.debug("persistExpandedParentsToConfig:write", {
@@ -7421,7 +6723,7 @@ export class BasesGraphView extends FileView {
       return;
     }
 
-    this.config.set("graphState", StateManager.serializeState(this.viewStateModel));
+    this.config.set("graphState", this.serializePresentation(this.viewStateModel, this.config?.get("graphState")));
     this.lastPersistedGraphSettingsSignature = graphSignature;
     this.lastPersistedHideNodesSignature = hideNodesSignature;
     this.hasRuntimeGraphSettingsChanges = false;
@@ -7634,64 +6936,4 @@ export class BasesGraphView extends FileView {
   }
 }
 
-class RenameGraphNoteModal extends Modal {
-  private inputEl: HTMLInputElement | null = null;
-  private submitted = false;
-
-  static prompt(app: App, currentName: string): Promise<string | null> {
-    return new Promise((resolve) => {
-      new RenameGraphNoteModal(app, currentName, resolve).open();
-    });
-  }
-
-  constructor(
-    app: App,
-    private readonly currentName: string,
-    private readonly resolveValue: (value: string | null) => void
-  ) {
-    super(app);
-  }
-
-  onOpen(): void {
-    this.titleEl.setText("Rename graph note");
-    this.contentEl.empty();
-    this.inputEl = this.contentEl.createEl("input", {
-      type: "text",
-      value: this.currentName
-    });
-    this.inputEl.addClass("o3-graph-modal-input");
-    this.inputEl.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        this.submit();
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        this.close();
-      }
-    });
-
-    const buttonRow = this.contentEl.createDiv({ cls: "modal-button-container" });
-    const cancelButton = buttonRow.createEl("button", { text: "Cancel" });
-    cancelButton.addEventListener("click", () => this.close());
-    const submitButton = buttonRow.createEl("button", { text: "Rename" });
-    submitButton.addClass("mod-cta");
-    submitButton.addEventListener("click", () => this.submit());
-    this.inputEl.focus();
-    this.inputEl.select();
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-    if (!this.submitted) {
-      this.resolveValue(null);
-    }
-  }
-
-  private submit(): void {
-    this.submitted = true;
-    this.resolveValue(this.inputEl?.value ?? "");
-    this.close();
-  }
-}
 /* eslint-enable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- Re-enable dynamic-data lint rules after this module. */

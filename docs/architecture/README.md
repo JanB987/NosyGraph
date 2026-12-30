@@ -4,7 +4,7 @@ This guide describes the target architecture for the incremental NosyGraph refac
 
 The existing plugin remains operational while responsibilities move out of the large `src/GraphEngine.ts` and `src/GraphView.ts` files one at a time.
 
-## Current release checkpoint
+## Historical 0.2.9 checkpoint
 
 The prepared release is NosyGraph `0.2.9`, at local commit `46ebb0e` with
 annotated tag `v0.2.9`. Release metadata, the generated bundle, scoped
@@ -267,7 +267,7 @@ See [Migration status](MigrationStatus.md) for the canonical distinction between
 - [ ] Capture legacy anchor state and broaden host-event/lifecycle reconciliation.
 
 ## Validation during the migration
-Run `npm run typecheck` for the new host-neutral architecture and `npm run build` for the complete legacy plugin bundle. The architecture typecheck is deliberately scoped: dormant Working Memory extraction files currently reference modules that are not part of this package, and the active legacy files contain pre-existing strict-type errors. Expanding the strict boundary will be a gradual part of the refactor.
+Run `npm run typecheck` for all plugin source and tests, `npm run typecheck:architecture` for the domain and application boundary, and `npm run build` for the production bundle. See the [strict check scope](ArchitectureAudit.md#full-tree-strict-typecheck).
 
 ### Obsidian adapter extraction
 

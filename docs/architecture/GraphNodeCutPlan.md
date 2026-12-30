@@ -54,7 +54,7 @@ The operating-system clipboard and owner files remain separate transactions. Par
 
 ## Installation correction after initial user test
 
-The first user shortcut/paste test used the older active installation. The vault enables plugin ID `nosygraph`, whose bundle is `.obsidian/plugins/nosygraph/main.js`. The source workspace builds `.obsidian/plugins/Bases - Graph-View/main.js`. The active bundle lacked both the Cut command and handler. The verified build was copied to the active plugin directory and its SHA-256 was checked against the source build. The user must reload the plugin and repeat manual verification. Source behavior was not changed during this diagnosis.
+The first user shortcut/paste test used the older active installation. The vault enables plugin ID `nosygraph`, whose bundle is `.obsidian/plugins/nosygraph/main.js`. The source workspace builds its own `main.js`. The active bundle lacked both the Cut command and handler. The verified build was copied to the active plugin directory and its SHA-256 was checked against the source build. The user must reload the plugin and repeat manual verification. Source behavior was not changed during this diagnosis.
 
 ## Manual verification pending user testing
 

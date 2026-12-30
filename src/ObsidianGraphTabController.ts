@@ -489,7 +489,7 @@ export class ObsidianGraphTabController {
         if (!current() || this.tabs.get(leaf) !== entry || this.disposed) return;
         entry.mode = session.mode;
         entry.override = session.activeMarkdownPath ?? undefined;
-        console.error("[NosyGraph] Graph Tab transition failed", error);
+        console.error("[NosyGraph] Graph Tab transition failed");
         new Notice("Graph Tab could not save or switch views.");
       }
     });

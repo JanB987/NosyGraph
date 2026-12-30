@@ -190,7 +190,7 @@ export class ObsidianGraphNodeCutHost {
       if (result.published && (covered.size || skipped.size)) message += " The clipboard retains the published recovery links.";
       new Notice(message);
     } catch (error) {
-      console.error("[NosyGraph] Cut failed", error);
+      console.error("[NosyGraph] Cut failed");
       new Notice("Cut failed. Check graph memberships before retrying.");
     } finally {
       activeCuts.delete(this.app);
@@ -206,9 +206,20 @@ export class ObsidianGraphNodeCutHost {
         definition, definitionFile: definition ? markdownFile(this.app, definition.definitionId) : undefined, rawProperty, optional
       });
       const origin = target.origin;
-      if (origin.kind === "graph-membership" || origin.kind === "lens-membership") {
+      if (origin.kind === "graph-membership") {
         return [claim(origin.ownerPath, target.path, origin.ownerPath, false,
-          origin.kind === "lens-membership" ? origin.definition : undefined)];
+          undefined)];
+      }
+      if (origin.kind === "lens-membership") {
+        const direction = origin.definition.direction;
+        const claims: Claim[] = [];
+        if (direction !== "incoming") {
+          claims.push(claim(origin.ownerPath, target.path, origin.ownerPath, direction === "both", origin.definition));
+        }
+        if (direction !== "outgoing") {
+          claims.push(claim(target.path, origin.ownerPath, origin.ownerPath, direction === "both", origin.definition));
+        }
+        return claims;
       }
       if (origin.kind !== "relationship-expansion") return [];
       return origin.owners.flatMap(owner => {

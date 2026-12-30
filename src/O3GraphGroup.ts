@@ -33,7 +33,7 @@ export class O3GraphGroup {
   }
 
   matches(frontmatter: unknown): boolean {
-    if (!frontmatter || typeof frontmatter !== "object") return false;
+    if (!this.property || !frontmatter || typeof frontmatter !== "object") return false;
 
     const propValue = this.readPropertyValue(frontmatter as Record<string, unknown>);
 

@@ -1,4 +1,4 @@
-import type { GraphViewState } from "../views/GraphViewStateStore.js";
+import type { GraphRootExpansionState } from "../graph-core/graph-types.js";
 import {
   addGraphRoot,
   ensureGraphExpansion,
@@ -17,19 +17,19 @@ export interface GraphExpansionSource {
 }
 
 export class GraphMutationService {
-  addRoot(viewState: GraphViewState, rootPath: string): boolean {
+  addRoot(viewState: GraphRootExpansionState, rootPath: string): boolean {
     return addGraphRoot(viewState, rootPath);
   }
 
-  removeRoot(viewState: GraphViewState, rootPath: string): boolean {
+  removeRoot(viewState: GraphRootExpansionState, rootPath: string): boolean {
     return removeGraphRoot(viewState, rootPath);
   }
 
-  toggleLinkTypeExpansion(viewState: GraphViewState, source: GraphExpansionSource): boolean {
+  toggleLinkTypeExpansion(viewState: GraphRootExpansionState, source: GraphExpansionSource): boolean {
     return toggleGraphExpansion(viewState, source);
   }
 
-  ensureLinkTypeExpanded(viewState: GraphViewState, source: GraphExpansionSource): boolean {
+  ensureLinkTypeExpanded(viewState: GraphRootExpansionState, source: GraphExpansionSource): boolean {
     return ensureGraphExpansion(viewState, source);
   }
 

@@ -40,12 +40,12 @@ The architecture typecheck is intentionally scoped by tsconfig.architecture.json
 - src/graph-domain/**/*.ts
 - src/graph-application/**/*.ts
 
-That boundary is the completed architecture surface, including its automated tests. npm run typecheck passes there.
+Run `npm run typecheck:architecture` to check this boundary and its automated tests independently.
 
-A full npx tsc -p tsconfig.json --noEmit still fails in legacy production files. The failures include unresolved imports from the incomplete Working Memory extraction tree and existing strict-type errors in GraphView.ts, GraphEngine.ts, main.ts, and related legacy/view files. Those files remain outside the strict architecture boundary because they are the live legacy composition and are not yet type-clean enough to join it.
+The default `npm run typecheck` runs strict TypeScript over all of `src`, including the live plugin, adapters, tests and extracted graph utilities. The root configuration has no source exclusions. `npm run build` separately produces the plugin bundle.
 
-The complete plugin bundle is still validated by npm run build, which passed during this audit. The exclusion list and reasons are executable in ARCHITECTURE_VALIDATION_SCOPE and guarded by ArchitectureAudit.test.ts; an exclusion must be removed only after its source errors and missing package dependencies are resolved.
+The list in `ARCHITECTURE_VALIDATION_SCOPE` explains which host responsibilities sit outside the narrower architecture check. `ArchitectureAudit.test.ts` guards both commands and the full source scope.
 
 ## Cleanup status
 
-E10-E14 found no proven obsolete owner. The live GraphView and GraphEngine composition, supported interactions, and shadow/parity diagnostics still have documented callers. The audit therefore keeps all legacy and experimental source paths in place while their activation gates remain incomplete.
+The live GraphView and GraphEngine composition, supported interactions and shadow/parity diagnostics still have documented callers. Those owners remain in place. The [legacy ownership audit](LegacyOwnershipAudit.md#working-memory-extraction) records a separate cleanup of disconnected Working Memory files.

@@ -4,7 +4,6 @@ import { O3GraphDocumentStore } from "./O3GraphDocumentStore";
 import { O3GraphState } from "./O3GraphState";
 
 const file = { path: "Graph.md", name: "Graph.md", basename: "Graph" } as TFile;
-const defaults = [{ property: "type", operator: "exists", color: "#112233" }];
 const rules = [
   { property: "status", operator: "equals", value: "DONE", color: "#00cc77" },
   { property: "tags", operator: "contains", value: "work", color: "#123456" },
@@ -12,10 +11,10 @@ const rules = [
     icon: "!", iconSourcePath: "Groups/Priority.md" }
 ];
 
-function fixture() {
+function fixture(groupingRules?: unknown) {
   const initial = {
     version: 2,
-    settings: { layout: "force" },
+    settings: { layout: "force", groupingRules },
     viewport: { x: 10, y: 20, zoom: 0.5 },
     notes: { file_1: { path: "A.md" } },
     nodes: { node_1: { noteId: "file_1", x: 12, y: 34, pinned: true, origin: { kind: "root" }, badges: {} } }
@@ -25,6 +24,7 @@ function fixture() {
   let content = prefix + "```o3graph\n" + JSON.stringify(initial) + "\n```" + suffix;
   let writes = 0;
   const app = { vault: {
+    getAbstractFileByPath: () => file,
     read: async () => content,
     cachedRead: async () => content,
     process: async (_file: TFile, transform: (value: string) => string) => {
@@ -52,74 +52,32 @@ describe("graph-note grouping persistence", () => {
     expect(f.content().endsWith(f.suffix)).toBe(true);
     expect(reopened.state.viewport).toEqual({ x: 10, y: 20, zoom: 0.5 });
   });
-  it("saves settings rules and restores them after reopening without changing markdown or topology", async () => {
-    const f = fixture();
+  it.each([rules, [], "invalid"].map(raw => ({ raw })))("R4c preserves raw legacy data through unrelated saves $raw", async ({ raw }) => {
+    const f = fixture(raw);
     const store = new O3GraphDocumentStore(f.app, file, {});
     const state = await store.readState({ cached: false });
+    expect(f.writes()).toBe(0);
     const before = state.toPersistedState();
-    state.setGroupingRules(rules);
+    expect(state.state.settings).toEqual({ layout: "force" });
+    state.state.settings = { layout: "tree" };
     expect(await store.writeState(state, { reason: "graph-settings" })).toBe(true);
-
     const reopened = await new O3GraphDocumentStore(f.app, file, {}).readState({ cached: false });
-    expect(reopened.getGroupingRules(defaults)).toEqual([
-      { ...rules[0], colorExplicit: true },
-      { ...rules[1], colorExplicit: true },
-      rules[2]
-    ]);
+    expect(reopened.legacyEmptyGroups).toBe(Array.isArray(raw) && !raw.length);
+    expect(reopened.state.settings).toEqual({ layout: "tree" });
+    expect(JSON.parse(f.content().split("```o3graph")[1].split("```")[0]).settings.groupingRules).toEqual(raw);
     const after = reopened.toPersistedState();
     expect(after.nodes).toEqual(before.nodes);
     expect(after.notes).toEqual(before.notes);
     expect(after.viewport).toEqual(before.viewport);
-    expect(reopened.state.settings?.layout).toBe("force");
     expect(f.content().startsWith(f.prefix)).toBe(true);
     expect(f.content().endsWith(f.suffix)).toBe(true);
-  });
-
-  it("persists deletion of the last rule and does not resurrect defaults", async () => {
-    const f = fixture();
-    const store = new O3GraphDocumentStore(f.app, file, {});
-    const state = await store.readState();
-    state.setGroupingRules(rules);
-    await store.writeState(state, { reason: "graph-settings" });
-    state.setGroupingRules([]);
-    await store.writeState(state, { reason: "graph-settings" });
-    const reopened = await new O3GraphDocumentStore(f.app, file, {}).readState();
-    expect(reopened.getGroupingRules(defaults)).toEqual([]);
-    expect(reopened.state.settings?.groupingRules).toEqual([]);
-  });
-
-  it("keeps existing Group Note fallback behavior without writing on hydration", async () => {
-    const f = fixture();
-    const store = new O3GraphDocumentStore(f.app, file, {});
-    store.beginHydration();
-    const state = await store.readState();
-    expect(state.getGroupingRules(defaults)).toEqual([{ ...defaults[0], colorExplicit: true }]);
-    expect(state.state.settings?.groupingRules).toBeUndefined();
-    expect(await store.writeState(state, { reason: "graph-settings" })).toBe(false);
-    store.endHydration();
-    expect(f.writes()).toBe(0);
-  });
-
-  it("keeps rules scoped to their graph note", async () => {
-    const first = fixture();
-    const second = fixture();
-    const store = new O3GraphDocumentStore(first.app, file, {});
-    const state = await store.readState();
-    state.setGroupingRules(rules);
-    await store.writeState(state, { reason: "graph-settings" });
-    const other = await new O3GraphDocumentStore(second.app, { ...file, path: "Other.md" } as TFile, {}).readState();
-    expect(other.state.settings?.groupingRules).toBeUndefined();
-    expect(second.writes()).toBe(0);
-  });
-
-  it("ignores malformed rule data, keeps layout, and preserves legacy defaults", () => {
-    const state = new O3GraphState(file);
-    state.loadFromContent("```o3graph\n" + JSON.stringify({
-      version: 2, settings: { layout: "force", groupingRules: "invalid" }
-    }) + "\n```");
-    expect(state.state.settings).toEqual({ layout: "force" });
-    expect(state.getGroupingRules(defaults)).toHaveLength(1);
-    state.setGroupingRules([null, {}, { property: " " }, ...rules]);
-    expect(state.getGroupingRules([])).toHaveLength(3);
+    reopened.state.settings = { layout: "grid" };
+    const manual = new O3GraphDocumentStore(f.app, file, {});
+    await manual.writeState(reopened, { reason: "manual-migration" });
+    expect(JSON.parse(f.content().split("```o3graph")[1].split("```")[0]).settings).toEqual({ layout: "grid", groupingRules: raw });
+    const other = fixture();
+    const clean = await new O3GraphDocumentStore(other.app, file, {}).readState();
+    expect(clean.legacyEmptyGroups).toBe(false);
+    expect(other.writes()).toBe(0);
   });
 });

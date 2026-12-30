@@ -66,4 +66,4 @@ The older orbiting parent badges and parent-actions overlay use the same `toggle
 
 ## Live visibility policy
 
-The live engine delegates badge visibility decisions to [GraphRenderVisibilityPolicy](GraphRenderVisibilityPolicy.md). Badges are hidden on unselected nodes during normal viewing. Selecting a node reveals its configured badges; the configured show-all key and an active drag target retain their explicit reveal behavior. Marquee and active dragged-node suppression remain unchanged.
+The live engine delegates badge visibility decisions to [GraphRenderVisibilityPolicy](GraphRenderVisibilityPolicy.md). Badges are hidden on unselected nodes during normal viewing. Selecting a node reveals its configured badges; hold the configured show-all key to reveal unselected targets during a drag. Marquee and active dragged-node suppression remain unchanged.

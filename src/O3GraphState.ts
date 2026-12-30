@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- NosyGraph parses Obsidian frontmatter, Bases data, and persisted graph JSON whose shapes are validated at runtime. */
 import { TFile } from "obsidian";
-import { normalizeGraphGroupingRules, type GraphGroupingRule } from "./GraphGroupingRules";
 
 export interface O3GraphRuntimeExpansion {
   id: string;
@@ -88,7 +87,6 @@ export interface O3GraphRuntimeState {
   };
   settings?: {
     layout?: string;
-    groupingRules?: GraphGroupingRule[];
   };
   notes?: Record<string, { path: string }>;
   nodes?: Record<string, O3GraphRuntimeNode>;
@@ -111,6 +109,7 @@ export class O3GraphState {
   }
 
   loadFromContent(content: string) {
+    this.legacyEmptyGroups = false;
     const blockRegex = /```o3graph\s*([\s\S]*?)```/m;
     const match = content.match(blockRegex);
 
@@ -129,9 +128,10 @@ export class O3GraphState {
       }
       this.loadedFromGraphStateBlock = true;
 
-      const legacyExpanded = Array.isArray(parsed.expanded)
-        ? parsed.expanded
-          .filter((entry: unknown): entry is [string, string] =>
+      const expandedEntries: unknown = parsed.expanded;
+      const legacyExpanded = Array.isArray(expandedEntries)
+        ? expandedEntries
+          .filter((entry: unknown): entry is [unknown, unknown] =>
             Array.isArray(entry) && entry.length === 2
           )
           .map(([source, linkType]) => [
@@ -153,8 +153,9 @@ export class O3GraphState {
         }
       }
 
-      const expansions = Array.isArray(parsed.expansions)
-        ? parsed.expansions
+      const expansionEntries: unknown = parsed.expansions;
+      const expansions = Array.isArray(expansionEntries)
+        ? expansionEntries
           .map((item: unknown): O3GraphRuntimeExpansion | null => {
             if (!item || typeof item !== "object") return null;
             const obj = item as Record<string, unknown>;
@@ -179,6 +180,7 @@ export class O3GraphState {
 
       const pinned = this.normalizePinned(parsed?.pinned);
       const linkTypeMenu = this.normalizeLinkTypeMenu(parsed?.linkTypeMenu ?? parsed?.ui?.linkTypeMenu);
+      this.legacyEmptyGroups = Array.isArray(parsed?.settings?.groupingRules) && parsed.settings.groupingRules.length === 0;
       const settings = this.normalizeSettings(parsed?.settings);
       const notes = this.normalizeNotes(parsed?.notes);
       const nodes = this.normalizeNodes(parsed?.nodes);
@@ -200,7 +202,7 @@ export class O3GraphState {
       this.migrateLegacyExpandedToGraphModel(legacyExpanded);
       this.normalizeGraphModel();
     } catch (e) {
-      console.error("Failed to parse o3graph block:", e);
+      console.error("Failed to parse o3graph block:");
     }
   }
 
@@ -516,30 +518,31 @@ export class O3GraphState {
       const claimedRuntimeIds = new Set<string>();
       const embeddedGraphs: NonNullable<O3GraphRuntimeState["embeddedGraphs"]> = {};
       for (const previous of previousEmbeddedGraphs) {
+        const isLensViewport = Boolean(previous.entry.linkTypeId);
         const exact = normalizedSnapshots.find((snapshot) =>
           snapshot.nodeId === previous.runtimeId
-          && !claimedRuntimeIds.has(snapshot.nodeId)
+          && (isLensViewport || !claimedRuntimeIds.has(snapshot.nodeId))
         );
-        const fallback = exact ?? normalizedSnapshots
+        const candidates = normalizedSnapshots
           .filter((snapshot) =>
             snapshot.path === previous.path
-            && !claimedRuntimeIds.has(snapshot.nodeId)
-          )
-          .sort((a, b) => {
-            if (!Number.isFinite(previous.x) || !Number.isFinite(previous.y)) {
-              return a.nodeId.localeCompare(b.nodeId);
-            }
-            return Math.hypot(a.x - previous.x, a.y - previous.y)
-              - Math.hypot(b.x - previous.x, b.y - previous.y);
-          })[0];
+            && (isLensViewport || !claimedRuntimeIds.has(snapshot.nodeId))
+          );
+        const fallback = exact ?? (!isLensViewport && candidates.length === 1 && !previous.runtimeId.startsWith("__o3dup__::")
+          ? candidates[0] : undefined);
+        if (!fallback && (isLensViewport || candidates.length)) {
+          if (candidates.length) console.warn("Unresolved Lens origin");
+          embeddedGraphs[this.embeddedGraphKey(previous.runtimeId, previous.entry.graphPath)] = previous.entry;
+        }
         if (!fallback) continue;
-        claimedRuntimeIds.add(fallback.nodeId);
+        if (!isLensViewport) claimedRuntimeIds.add(fallback.nodeId);
         const graphPath = String(previous.entry.graphPath ?? "").trim();
         if (!graphPath) continue;
         embeddedGraphs[this.embeddedGraphKey(fallback.nodeId, graphPath)] = {
           originNodeId: fallback.nodeId,
           graphPath,
           expanded: true,
+          ...(previous.entry.linkTypeId ? { linkTypeId: previous.entry.linkTypeId } : {}),
           ...(previous.entry.lens ? { lens: previous.entry.lens } : {}),
           ...(previous.entry.snapshots && previous.entry.snapshots.length > 0
             ? { snapshots: previous.entry.snapshots.map((snapshot) => this.cloneRuntimeSnapshot(snapshot)) }
@@ -707,15 +710,70 @@ export class O3GraphState {
     };
   }
 
-  getGroupingRules(fallback: unknown): GraphGroupingRule[] {
-    return normalizeGraphGroupingRules(this.state.settings?.groupingRules ?? fallback);
+  legacyEmptyGroups = false;
+
+  // The runtime uses the member ID within its own container. An outer
+  // expansion with the same spelling does not identify a membership row.
+  ordinarySource(chain: O3GraphEmbeddedGraphState[], path: string, lookup = this.membershipLenses(),
+    roots = this.toRuntimeNodeSnapshots()) {
+    if (chain.length && !lookup(chain)) return;
+    let entries = Object.values(this.state.embeddedGraphs ?? {});
+    let parent: O3GraphEmbeddedGraphState | undefined;
+    for (const part of chain) {
+      parent = entries.find(e => e.originNodeId === part.originNodeId && e.graphPath === part.graphPath
+        && e.linkTypeId === part.linkTypeId);
+      if (!parent) return;
+      entries = parent.embeddedGraphs ?? [];
+    }
+    const nodes = parent ? parent.snapshots ?? [] : roots;
+    const matches = nodes.filter(node => node.nodeId === path);
+    if (matches.length > 1 || matches.some(n => n.path !== path || n.origin.kind === "expansion")
+      || (!matches.length && nodes.some(n => n.path === path))) return;
+    return { parent, node: matches[0] };
   }
 
-  setGroupingRules(rules: unknown): void {
-    this.state.settings = {
-      ...this.state.settings,
-      groupingRules: normalizeGraphGroupingRules(rules)
+  membershipLenses() {
+    const blocked = new Set<string>();
+    const seen = new Set<string>();
+    for (const node of this.toRuntimeNodeSnapshots()) {
+      if (seen.has(node.nodeId) || node.origin.kind === "expansion" || node.nodeId !== node.path) blocked.add(node.nodeId);
+      seen.add(node.nodeId);
+    }
+    const roots = this.state.embeddedGraphs ?? {};
+    const index = (entries: O3GraphEmbeddedGraphState[]) => {
+      const byKey = new Map<string, O3GraphEmbeddedGraphState | null>();
+      for (const entry of entries) {
+        const key = this.embeddedGraphKey(entry.originNodeId, entry.graphPath);
+        byKey.set(key, byKey.has(key) ? null : entry);
+      }
+      return byKey;
     };
+    const outer = index(Object.values(roots));
+    const nested = new Map<O3GraphEmbeddedGraphState, ReturnType<typeof index>>();
+    return (chain: O3GraphEmbeddedGraphState[]) => {
+      if (!chain.length || blocked.has(chain[0].originNodeId)) return;
+      let children = outer;
+      for (const [level, part] of chain.entries()) {
+        const key = this.embeddedGraphKey(part.originNodeId, part.graphPath);
+        const entry = children.get(key);
+        if (!level && roots[key] !== entry) return;
+        if (entry === null || (entry && entry.linkTypeId !== part.linkTypeId)) return;
+        if (!entry) return level === chain.length - 1 ? false : undefined;
+        if (level === chain.length - 1) return true;
+        const anchor = chain[level + 1].originNodeId;
+        const matches = entry.snapshots?.filter(node => node.nodeId === anchor) ?? [];
+        if (matches.length > 1 || matches.some(node => node.origin.kind === "expansion" || node.path !== anchor)) return;
+        children = nested.get(entry) ?? index(entry.embeddedGraphs ?? []);
+        nested.set(entry, children);
+      }
+    };
+  }
+
+  changeMembershipLens(chain: O3GraphEmbeddedGraphState[], expanded: boolean) {
+    if (this.membershipLenses()(chain) !== !expanded) return false;
+    const entry = chain[chain.length - 1];
+    return this.setEmbeddedGraphExpansion(entry.originNodeId, entry.graphPath, expanded,
+      undefined, chain.slice(0, -1), entry.linkTypeId);
   }
 
   setEmbeddedGraphExpansion(
@@ -776,7 +834,8 @@ export class O3GraphState {
     graphPathRaw: string,
     snapshotsRaw: O3GraphRuntimeNodeSnapshot[],
     parentChainRaw: O3GraphEmbeddedGraphState[] = [],
-    reconcileMembership = false
+    reconcileMembership = false,
+    originSourcePath = originNodeIdRaw
   ): boolean {
     const originNodeId = String(originNodeIdRaw ?? "").trim();
     const graphPath = String(graphPathRaw ?? "").trim();
@@ -801,6 +860,11 @@ export class O3GraphState {
       );
     }
     if (!entry || (!reconcileMembership && !entry.linkTypeId && snapshots.length === 0)) return false;
+    // A live back-link can reuse the ID of the old Lens root clone.
+    // Its nested views belong to the retired root, not the new occurrence.
+    const retiredRoot = entry.linkTypeId && entry.embeddedGraphs?.length
+      && entry.snapshots?.some(s => s.nodeId === originSourcePath && s.origin.kind === "root")
+      && snapshots.some(s => s.nodeId === originSourcePath && s.origin.kind === "expansion");
     const snapshotsChanged = JSON.stringify(entry.snapshots ?? []) !== JSON.stringify(snapshots);
     if (snapshotsChanged) {
       if (snapshots.length > 0) entry.snapshots = snapshots;
@@ -808,6 +872,7 @@ export class O3GraphState {
     }
     if ((reconcileMembership || entry.linkTypeId) && entry.embeddedGraphs?.length) {
       const memberIds = new Set(snapshots.map(({ nodeId }) => nodeId));
+      if (retiredRoot) memberIds.delete(originSourcePath);
       const children = entry.embeddedGraphs.filter(({ originNodeId }) => memberIds.has(originNodeId));
       if (children.length !== entry.embeddedGraphs.length) {
         if (children.length > 0) entry.embeddedGraphs = children;
@@ -1278,7 +1343,8 @@ export class O3GraphState {
     return {
       kind: "expansion",
       sourceNodeId: runtimeIdToPersistedNodeId.get(normalized.sourceNodeId) ?? normalized.sourceNodeId,
-      linkType: normalized.linkType
+      linkType: normalized.linkType,
+      ...(normalized.duplicate ? { duplicate: true } : {})
     };
   }
 
@@ -1443,12 +1509,7 @@ export class O3GraphState {
     if (!raw || typeof raw !== "object") return null;
     const obj = raw as Record<string, unknown>;
     const layout = String(obj.layout ?? "").trim();
-    const groupingRules = Array.isArray(obj.groupingRules)
-      ? normalizeGraphGroupingRules(obj.groupingRules)
-      : undefined;
-    return layout || groupingRules !== undefined
-      ? { ...(layout ? { layout } : {}), ...(groupingRules !== undefined ? { groupingRules } : {}) }
-      : null;
+    return layout ? { layout } : null;
   }
 
   private normalizeNotes(raw: unknown): O3GraphRuntimeState["notes"] | null {

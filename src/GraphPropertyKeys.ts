@@ -5,10 +5,14 @@ export interface GraphPropertyKeys {
   rootNodeProperties: string;
   activeLinkTypes: string;
   activeOverlayLinkTypes: string;
+  ganttSchedules: string;
+  ganttNodeSpacing: string;
+  ganttBadgeSchedule: string;
   visibleLinkTypes: string;
   visibleLinkTypeLineStyle: string;
   discoveredLinkLineStyle: string;
   autoExpandDroppedLinkTypes: string;
+  activeStyleRules: string;
   activeGroups: string;
   activeFilters: string;
   connectedBaseFilter: string;
@@ -35,10 +39,14 @@ export const DEFAULT_GRAPH_PROPERTY_KEYS: GraphPropertyKeys = {
   rootNodeProperties: "rootNodeProperties",
   activeLinkTypes: "activeLinkTypes",
   activeOverlayLinkTypes: "activeOverlayLinkTypes",
+  ganttSchedules: "ganttSchedules",
+  ganttNodeSpacing: "ganttNodeSpacing",
+  ganttBadgeSchedule: "ganttBadgeSchedule",
   visibleLinkTypes: "visibleLinkTypes",
   visibleLinkTypeLineStyle: "visibleLinkTypeLineStyle",
   discoveredLinkLineStyle: "discoveredLinkLineStyle",
   autoExpandDroppedLinkTypes: "autoExpandDroppedLinkTypes",
+  activeStyleRules: "activeStyleRules",
   activeGroups: "activeGroups",
   activeFilters: "activeFilters",
   connectedBaseFilter: "connected_base_filter",

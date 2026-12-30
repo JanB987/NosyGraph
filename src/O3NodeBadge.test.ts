@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { TFile, getIcon } from "obsidian";
 import { GraphEngine } from "./GraphEngine";
+import { GraphRenderVisibilityPolicy } from "./graph-application/GraphRenderVisibilityPolicy";
 import { BasesGraphView } from "./GraphView";
 import { O3LinkType } from "./O3LinkType";
 import { normalizeLinkTypePropertyKeys } from "./NoteTypePropertyKeys";
@@ -9,7 +10,7 @@ import { O3NodeBadge, resolveO3NodeBadgeIntent } from "./O3NodeBadge";
 vi.mock("obsidian", () => ({
   TFile: class {},
   TFolder: class {},
-  FileView: class {},
+  EditableFileView: class {}, FileView: class {},
   Modal: class {},
   Component: class {},
   Menu: class {},
@@ -63,6 +64,7 @@ describe("O3NodeBadge modifier characterization", () => {
 });
 
 class BadgeElement {
+  readonly remove = vi.fn();
   readonly dataset: Record<string, string> = {};
   readonly attributes = new Map<string, string>();
   readonly css = new Map<string, string>();
@@ -91,6 +93,13 @@ class BadgeElement {
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
   addClass(name: string) { this.classList.add(name); }
   addEventListener(name: string, listener: (event: MouseEvent) => void) { this.listeners.set(name, listener); }
+  appendChild(child: BadgeElement) { this.children.push(child); return child; }
+  cloneNode() {
+    const copy = new BadgeElement();
+    for (const name of this.classes) copy.addClass(name);
+    copy.textContent = this.textContent;
+    return copy;
+  }
   createDiv() { return this.createSpan(); }
   createSpan(options: { cls?: string | string[]; text?: string } = {}) {
     const span = new BadgeElement();
@@ -246,6 +255,7 @@ it.each([
   let markdown = `---\n${JSON.stringify(frontmatter)}\n---\nKeep the body.`;
   const reloadFromFile = vi.fn(async () => {});
   const view = Object.assign(Object.create(BasesGraphView.prototype), {
+    noteTypeIdentifiers: (await import("./NoteTypeIdentifier")).DEFAULT_NOTE_TYPE_IDENTIFIERS,
     linkTypePropertyKeys: keys,
     loadLinkTypeRegistry: async () => {},
     reloadFromFile,
@@ -266,4 +276,265 @@ it.each([
   expect(new O3LinkType(file, updated, keys).linkTypeIcon).toBe(value);
   expect(markdown).toContain("Keep the body.");
   expect(reloadFromFile).toHaveBeenCalledTimes(1);
+});
+
+it("keeps configured badges around the source node when a Lens opens or moves", () => {
+  const file = lensFile("A");
+  const node = { id: "A", sourcePath: file.path, x: 400, y: 300 };
+  const frame = { origin: node.id, linkTypes: [], left: 620, top: 200, right: 860, bottom: 400 };
+  const defs = ["", "under", "under", "left"].map((side, i) =>
+    new O3LinkType(lensFile(String(i)), { property: "parts", linkType: "lens", "badge position": side }));
+  const anchors: BadgeElement[] = [];
+  const executeBadge = vi.fn();
+  const engine = Object.assign(Object.create(GraphEngine.prototype), {
+    app: { vault: { getAbstractFileByPath: () => file } }, nodes: [node], nodeMap: new Map([[node.id, node]]),
+    activeNodeBadgeLinkTypes: defs, visibleNodeBadgeLinkTypes: [],
+    embeddedGraphContainers: new Map(), camera: { x: 0, y: 0, zoom: 0.5 }, badgeFarViewThreshold: 0.75,
+    canvas: { width: 500, height: 400, getBoundingClientRect: () => ({ left: 10, top: 20 }) },
+    getRenderedNodeRadius: () => 20, getGraphLensBounds: () => frame,
+    badgeOverlay: { querySelectorAll: () => [], appendChild: (el: BadgeElement) => anchors.push(el) },
+    createElement: () => new BadgeElement(), menuOptions: { projectBadges: () => defs },
+    graphStore: { isNodeSelected: () => true }, renderVisibilityPolicy: new GraphRenderVisibilityPolicy(),
+    hasBadgeYamlLinksForLinkType: () => false, setNodeBadgeVisualState: vi.fn(),
+    graphController: { executeBadge }, requestRender: vi.fn()
+  });
+  Object.assign(BadgeElement.prototype, { offsetWidth: 40, offsetHeight: 16 });
+  try {
+    engine.renderBadges();
+    const positions = () => anchors.map(a => [a.css.get("left"), a.css.get("top")]);
+    const closed = positions();
+    engine.showAllLinkTypeBadgesHeld = true;
+    engine.renderBadges();
+    engine.showAllLinkTypeBadgesHeld = false;
+    expect(anchors).toHaveLength(4);
+    engine.embeddedGraphContainers.set("lens", frame);
+    engine.renderBadges();
+    expect(positions()).toEqual(closed);
+    expect(engine.isClientPointInNodeBadgeRevealZone("A", 210, 170)).toBe(true);
+    expect(engine.isClientPointInNodeBadgeRevealZone("A", 440, 120)).toBe(false);
+    frame.top += 100;
+    frame.right += 60;
+    engine.renderBadges();
+    expect(positions()).toEqual(closed);
+    expect(anchors).toHaveLength(4);
+    const pos = (i: number, key: string) => parseFloat(anchors[i].css.get(key)!);
+    expect(pos(1, "top")).toBe(164);
+    expect(pos(2, "left") - pos(1, "left")).toBe(44);
+    expect(pos(3, "left")).toBe(146);
+    expect(pos(0, "left")).toBe(214);
+    const changed = new O3LinkType(defs[1].file, { property: "parts", linkType: "lens", "badge position": "over", linkTypeIcon: "x" });
+    expect(engine.refreshLinkTypeBadgeIcon(changed)).toBe(true);
+    expect(engine.requestRender).toHaveBeenCalledOnce();
+    engine.renderBadges();
+    const key = engine.badgeKey("A", changed.definitionId);
+    const live = engine.retainedBadges.get(key);
+    expect(live.anchor).toBe(anchors[1]);
+    expect(parseFloat(live.anchor.css.get("top"))).toBe(120);
+    const badge = live.badgeEl;
+    expect(badge).toBe(anchors[1].querySelector(".o3-node-badge"));
+    expect(badge.dataset.o3BadgeCompact).toBe("true");
+    badge.listeners.get("mousedown")!({ ...base, altKey: true, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as MouseEvent);
+    expect(executeBadge).toHaveBeenCalledExactlyOnceWith({ type: "open-badge-input", badgeId: engine.badgeKey("A", defs[1].definitionId) });
+  } finally {
+    Reflect.deleteProperty(BadgeElement.prototype, "offsetWidth");
+    Reflect.deleteProperty(BadgeElement.prototype, "offsetHeight");
+  }
+});
+
+it("V4b defers eligible press, ignores compatibility mouse and keeps keyboard actions", () => {
+  const anchor = new BadgeElement(), intent = vi.fn();
+  let release!: () => void;
+  new O3NodeBadge(anchor as unknown as HTMLElement, lensDefinition(lensFile("Scope")), intent, getIcon,
+    (_, __, click) => { release = click; return true; }).render();
+  const badge = anchor.querySelector(".o3-node-badge")!;
+  const event = { ...base, altKey: true, button: 0, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+  badge.listeners.get("pointerdown")!(event as unknown as MouseEvent);
+  badge.listeners.get("mousedown")!(event as unknown as MouseEvent);
+  expect(intent).not.toHaveBeenCalled();
+  release();
+  badge.listeners.get("keydown")!({ ...event, key: "Enter", altKey: false, ctrlKey: true } as unknown as MouseEvent);
+  expect(intent.mock.calls.map(([action]) => action)).toEqual(["open-badge-input", "expand-badge-chain"]);
+});
+
+it("renders each project definition once per selected occurrence and clears released controls", () => {
+  const file = lensFile("Shared");
+  const defs = ["lens", "Parent", "Force Based"].map((linkType, i) =>
+    new O3LinkType(lensFile(String(i)), { property: "p" + i, linkType }));
+  const selected = new Set<string>();
+  const nodes = ["root", "nested"].map(id => ({
+    id, sourcePath: file.path, x: 100, y: 120, embeddedInstanceId: id === "nested" ? "lens" : undefined
+  }));
+  const lens = { origin: "root", memberIds: new Set(["nested"]) };
+  const engine = Object.assign(Object.create(GraphEngine.prototype), {
+    app: { vault: { getAbstractFileByPath: () => file } }, nodes, nodeMap: new Map(nodes.map(n => [n.id, n])),
+    menuOptions: { projectBadges: () => [...defs, defs[0]] }, embeddedGraphContainers: new Map([["lens", lens]]),
+    graphStore: { isNodeSelected: (id: string) => selected.has(id) },
+    renderVisibilityPolicy: new GraphRenderVisibilityPolicy(), camera: { x: 0, y: 0, zoom: 1 },
+    getRenderedNodeCenter: (node: unknown) => node, getRenderedNodeRadius: () => 10,
+    badgeOverlay: { appendChild: vi.fn() }, createElement: () => new BadgeElement(),
+    hasBadgeYamlLinksForLinkType: () => false, setNodeBadgeVisualState: vi.fn(),
+    requestRender: vi.fn(), dragPointerClient: { x: 0, y: 0 }, showAllLinkTypeBadgesKey: "j"
+  });
+  const check = (...ids: string[]) => {
+    engine.renderBadges();
+    expect([...engine.retainedBadges.keys()]).toEqual(ids.flatMap(id =>
+      defs.map(d => engine.badgeKey(id, d.definitionId))));
+    expect(engine.embeddedGraphContainers.get("lens")).toBe(lens);
+  };
+  check();
+  selected.add("nested");
+  check("nested");
+  selected.add("root");
+  check("root", "nested");
+  selected.clear();
+  const old = [...engine.retainedBadges.values()];
+  check();
+  for (const entry of old) expect(entry.anchor.remove).toHaveBeenCalledOnce();
+  selected.add("root");
+  engine.onContainerKeyDown({ ...base, key: "b" });
+  check("root");
+  const key = { ...base, key: "j" };
+  engine.onContainerKeyDown(key);
+  check("root", "nested");
+  engine.isDraggingNode = true;
+  engine.draggedNode = nodes[0];
+  engine.draggedNodeOriginPositions = new Map([["root", {}]]);
+  engine.dragBadgeRevealNodeId = "nested";
+  check("nested");
+  const target = [...engine.retainedBadges.values()][0].badgeEl;
+  engine.isHTMLElement = () => false;
+  engine.findNearestBadgeElementAtClientPosition = () => target;
+  vi.stubGlobal("document", { elementFromPoint: () => null });
+  try {
+    expect(engine.findBadgeDropTargetAtClientPosition(0, 0, "root")?.nodeId).toBe("nested");
+    engine.onContainerKeyUp(key);
+    expect(engine.findBadgeDropTargetAtClientPosition(0, 0, "root")).toBeNull();
+    check();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  engine.isDraggingNode = false;
+  engine.onContainerKeyDown(key);
+  check("root", "nested");
+  engine.releaseShortcuts();
+  check("root");
+});
+
+it.each([false, true])("batches badge layout across occurrences (configured %s)", configured => {
+  const file = lensFile("Shared");
+  const defs = [0, 1].map(i => new O3LinkType(lensFile(String(i)), {
+    property: "parts", linkType: "lens", "badge position": configured ? "left" : ""
+  }));
+  const events: string[] = [];
+  const anchors: BadgeElement[] = [];
+  const owner = { left: 0, right: 800, top: 0, bottom: 600 };
+  const engine = Object.assign(Object.create(GraphEngine.prototype), {
+    app: { vault: { getAbstractFileByPath: () => file } },
+    nodes: ["a", "b"].map(id => ({ id, sourcePath: file.path, embeddedInstanceId: id === "b" ? "b" : undefined })),
+    canvas: { width: 400, height: 300 },
+    camera: { x: 0, y: 0, zoom: 0.5 }, badgeFarViewThreshold: 0.75,
+    getRenderedNodeCenter: () => ({ x: 400, y: 300 }), getRenderedNodeRadius: () => 20,
+    getExpandedEmbeddedContainerForOrigin: () => ({ left: 500, top: 400, right: 700, bottom: 500 }),
+    getEmbeddedClipContainerForNode: (node: { embeddedInstanceId?: string }) => node.embeddedInstanceId ? owner : null,
+    getGraphLensBounds: (frame: typeof owner) => frame, renderVisibilityPolicy: new GraphRenderVisibilityPolicy(),
+    graphStore: { isNodeSelected: () => false }, showAllLinkTypeBadgesHeld: true,
+    focusGraphLens: vi.fn(), graphController: { executeBadge: vi.fn() },
+    getBadgeLinkTypesForNode: () => defs, hasBadgeYamlLinksForLinkType: () => true,
+    createElement: () => new BadgeElement(),
+    badgeOverlay: { querySelectorAll: () => [], appendChild(el: BadgeElement) {
+      events.push("insert");
+      anchors.push(el);
+      const write = el.style.setProperty;
+      el.style.setProperty = (key, value) => {
+        if (key === "left" || key === "top") events.push("place");
+        return write(key, value);
+      };
+    } },
+    setNodeBadgeVisualState(el: BadgeElement) {
+      events.push("style");
+      if ("offsetWidth" in el) return;
+      const i = anchors.length;
+      Object.defineProperties(el, {
+        offsetWidth: { get() { events.push("read"); return i * 10; } },
+        offsetHeight: { get() { events.push("read"); return 14 + i; } }
+      });
+    }
+  });
+  engine.renderBadges();
+  expect(events).toEqual([...Array(4).fill(["insert", "style"]).flat(), ...Array(8).fill("read"), ...Array(8).fill("place")]);
+  const left = anchors.map(a => Number.parseFloat(a.css.get("left")!));
+  if (configured) expect(left).toEqual([152, 166, 112, 146]);
+  else expect([left[0], left[2]]).toEqual([214, 214]);
+  const badge = anchors[2].querySelector(".o3-node-badge")!;
+  const icon = badge.querySelector(".o3-node-badge-icon")!;
+  expect(icon).toBeDefined();
+  expect(icon).not.toBe(anchors[0].querySelector(".o3-node-badge")!.querySelector(".o3-node-badge-icon"));
+  badge.listeners.get("mousedown")!({ ...base, altKey: true, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as MouseEvent);
+  expect(engine.focusGraphLens).toHaveBeenCalledExactlyOnceWith(owner);
+  expect(engine.graphController.executeBadge).toHaveBeenCalledExactlyOnceWith({
+    type: "open-badge-input", badgeId: engine.badgeKey("b", defs[0].definitionId)
+  });
+  const replacement = { ...engine.nodes[1] };
+  engine.nodes[1] = replacement;
+  const updated = new O3LinkType(defs[0].file, { property: "updated", linkType: "lens" });
+  defs[0] = updated;
+  engine.camera.x = 6;
+  engine.renderBadges();
+  expect(anchors).toHaveLength(4);
+  expect(engine.retainedBadges.get(engine.badgeKey("b", updated.definitionId)).badgeEl).toBe(badge);
+  engine.startBadgeGesture = vi.fn(() => true);
+  const event = { ...base, button: 0, preventDefault: vi.fn() } as unknown as MouseEvent;
+  badge.listeners.get("pointerdown")!(event);
+  expect(engine.startBadgeGesture).toHaveBeenCalledExactlyOnceWith(replacement, updated, event, badge, expect.any(Function));
+  expect(engine.startBadgeGesture.mock.calls[0][0]).toBe(replacement);
+  engine.cancelBadgeGesture = vi.fn();
+  engine.renderBadges();
+  expect(anchors).toHaveLength(4);
+  if (configured) {
+    engine.cancelBadgeGesture = undefined;
+    owner.right = 100;
+    engine.canvas.width = 50;
+    engine.renderBadges();
+    for (const anchor of anchors) expect(anchor.remove).toHaveBeenCalledOnce();
+    expect(engine.retainedBadges.size).toBe(0);
+    engine.renderBadges();
+    expect(anchors).toHaveLength(4);
+  } else {
+    engine.cancelBadgeGesture = undefined;
+    engine.nodes = [replacement];
+    engine.renderBadges();
+    expect(engine.retainedBadges.size).toBe(2);
+    expect(anchors[0].remove).toHaveBeenCalledOnce();
+    expect(anchors[2].remove).not.toHaveBeenCalled();
+    engine.nodes = [];
+    engine.renderBadges();
+    expect(engine.retainedBadges.size).toBe(0);
+    badge.listeners.get("keydown")!({ ...base, key: "Enter", preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as MouseEvent);
+    expect(engine.graphController.executeBadge).toHaveBeenCalledOnce();
+  }
+});
+
+it("updates retained labels, population and expansion only when presentation changes", () => {
+  const anchor = new BadgeElement();
+  const definition = lensDefinition(lensFile("Parts"));
+  const badge = new O3NodeBadge(anchor as unknown as HTMLElement, definition, vi.fn(), getIcon).render();
+  const label = badge.querySelector(".o3-node-badge-label")! as unknown as BadgeElement;
+  const writes = vi.spyOn(label, "textContent", "set");
+  const engine = Object.assign(Object.create(GraphEngine.prototype), {
+    camera: { zoom: 1 }, badgeFarViewThreshold: 0.75, isBadgeExpanded: () => false,
+    getBadgeBaseColor: () => "#123456", getBadgeTextColor: () => "#fff"
+  });
+  const draw = (hasYamlLinks: boolean) =>
+    engine.setNodeBadgeVisualState(badge, "a", "parts", "New Parts", { definition, hasYamlLinks });
+  draw(false);
+  draw(false);
+  expect(writes).toHaveBeenCalledOnce();
+  expect(label.textContent).toBe("+ New Parts");
+  expect(badge.dataset.o3BadgePopulated).toBe("false");
+  engine.camera.zoom = 0.5;
+  engine.isBadgeExpanded = () => true;
+  draw(true);
+  expect(label.textContent).toBe("- NP");
+  expect(badge.dataset.o3BadgePopulated).toBe("true");
+  expect(badge.dataset.o3ExpansionState).toBe("expanded");
 });

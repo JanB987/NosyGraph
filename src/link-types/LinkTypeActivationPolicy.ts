@@ -4,6 +4,8 @@ import type {
   LinkTypeDefinition,
 } from "./types.js";
 
+type ActivationInput = Pick<LinkTypeDefinition, "id" | "property" | "properties" | "semantic">;
+
 /** Returns the normalized read properties used for activation conflicts. */
 export function getLinkTypeReadProperties(linkType: Pick<LinkTypeDefinition, "property" | "properties">): string[] {
   const values = [linkType.property, ...(linkType.properties ?? [])];
@@ -23,8 +25,8 @@ export function getLinkTypeReadProperties(linkType: Pick<LinkTypeDefinition, "pr
  * every read property and return conflicts instead of replacing existing data.
  */
 export function evaluateLinkTypeActivation(
-  activeDefinitions: readonly LinkTypeDefinition[],
-  requestedDefinition: LinkTypeDefinition,
+  activeDefinitions: readonly ActivationInput[],
+  requestedDefinition: ActivationInput,
 ): LinkTypeActivationResult {
   if (requestedDefinition.semantic === "lens") return { accepted: true };
 

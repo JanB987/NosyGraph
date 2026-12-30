@@ -143,7 +143,7 @@ Recommended: **GPT-6.2 Sol, High reasoning, Standard speed**. The construction c
 
 ## Implementation prompt
 
-> Implement the correction in `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\LensLinkTypeTargetOnlyPlan.md`. Read the full plan and applicable repository instructions first, then inspect current source.
+> Implement the correction in `docs/architecture/LensLinkTypeTargetOnlyPlan.md`. Read the full plan and applicable repository instructions first, then inspect current source.
 >
 > A Lens LinkType badge must open a viewport whose direct members are only the deduplicated notes linked under its configured read properties. Remove the synthetic source root inserted by `buildLensEmbeddedGraphDefinition`; represent direct members without expansion references to an absent source. Keep the external source as the container owner/anchor. Reconcile old saved parent-plus-child snapshots across live refresh, top-level/nested restoration, and supported embeds so the source clone cannot return. Preserve valid child layouts, pins, badges, explicit descendant expansions, and nested lenses. Cover zero/one member and the generic-root action implications. Do not change the old note-backed lens icon behavior, lens direction support, relationship truth, or implemented icons/clipboard/membership toggle.
 >

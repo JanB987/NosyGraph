@@ -89,7 +89,7 @@ describe("GraphRenderer", () => {
     expect(renderer.getRenderedNodeIds()).toEqual(["node:A"]);
   });
 
-  it("keeps ordinary badges selected-only while exposing eligible Lens badges", () => {
+  it("removes hit regions for unselected ordinary and populated Lens badges", () => {
     const initial = snapshot();
     const renderer = new GraphRenderer();
     renderer.render({
@@ -108,6 +108,6 @@ describe("GraphRenderer", () => {
       ]
     });
 
-    expect(renderer.getRenderedBadgeIds()).toEqual(["node:A::LinkTypes/Client Lens.md"]);
+    expect(renderer.getRenderedBadgeIds()).toEqual([]);
   });
 });

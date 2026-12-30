@@ -30,6 +30,7 @@ interface MockEvent {
   stopImmediatePropagation(): void;
   key?: string;
   repeat?: boolean;
+  button?: number;
   data?: string;
   clipboardData?: { getData(type: string): string };
 }
@@ -57,6 +58,8 @@ class ElementFixture {
   setAttribute() {}
   setText(text: string) { this.text = text; }
   focus() {}
+  scrollIntoView() {}
+  querySelector(tag: string) { return this.descendants().find(el => el.tag === tag); }
   addEventListener(event: string, listener: (event: MockEvent) => void) { this.handlers.set(event, listener); }
   removeEventListener(event: string) { this.handlers.delete(event); }
   emit(type: string, props: Partial<MockEvent> = {}) {
@@ -142,7 +145,7 @@ function fixture(direction: GraphLinkDiscoveryDirection = "outgoing", membership
     requestLinkInput: (draft: GraphBadgeLinkInputRequest) => requestGraphBadgeInput(app as unknown as App, draft, {
       matchClipboard: match, preference, onBatchCommitted: progress, onMembershipCommitted: membershipProgress
     }, () => ({
-      graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS, linkTypePropertyKeys: DEFAULT_LINK_TYPE_PROPERTY_KEYS, defaultRootNodeProperties: []
+      graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS, linkTypePropertyKeys: DEFAULT_LINK_TYPE_PROPERTY_KEYS, defaultRootNodeProperties: ["rootNodes"]
     }))
   };
   return { app, host, request, state, match, progress, membershipProgress, preference, savePreference, frontmatters, process, create, clicked, a, b, local, owner, files };
@@ -217,6 +220,72 @@ describe("badge clipboard preview and submission", () => {
       expect(f.create).not.toHaveBeenCalled();
     }
   );
+
+  it.each(["click", "Enter"] as const)("commits the exact fuzzy result once via %s and closes", async method => {
+    const f = fixture("outgoing", false);
+    const file = note("Tasks/Test desired.md");
+    f.files.set(file.path, file);
+    const prepareValidation = vi.fn(async () => {});
+    const result = f.host.requestLinkInput({ ...f.request, ...(method === "Enter" ? { prepareValidation } : {}) });
+    const ui = modal();
+    const close = vi.spyOn(ui.current, "close");
+    ui.type("test");
+    const row = ui.content.descendants().find(el => el.children.some(child => child.text === file.path))!;
+    row.emit("mouseenter");
+    expect(ui.content.descendants().includes(row)).toBe(true);
+    if (method === "click") {
+      row.emit("mousedown", { button: 0 });
+      expect(f.process).not.toHaveBeenCalled();
+      row.children[0].emit("click", { button: 0 });
+    } else {
+      ui.key("ArrowUp");
+      ui.key("ArrowDown");
+      ui.key("Enter");
+    }
+    ui.key("Enter");
+    await expect(result).resolves.toMatchObject({ added: [file.path], origin: "single-note-input" });
+    expect(f.frontmatters.get(f.clicked.path)).toEqual({ related: ["[[Tasks/Test desired.md]]"] });
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.process).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(prepareValidation).toHaveBeenCalledTimes(method === "Enter" ? 1 : 0);
+  });
+
+  it("submits a keyboard-only fuzzy selection without creating a note and cancels pending validation", async () => {
+    const f = fixture("outgoing", false);
+    const file = note("Tasks/Test desired.md");
+    f.files.set(file.path, file);
+    for (const cancel of [true, false]) {
+      const result = f.host.requestLinkInput({ ...f.request, prepareValidation: async () => {} });
+      const ui = modal();
+      ui.type("test");
+      ui.key("ArrowDown");
+      ui.key("Enter");
+      if (cancel) ui.key("Escape");
+      await expect(result).resolves.toMatchObject({ added: cancel ? [] : [file.path] });
+      expect(f.process).toHaveBeenCalledTimes(cancel ? 0 : 1);
+      expect(f.create).not.toHaveBeenCalled();
+    }
+  });
+
+  it("explains blocked search submission and resumes with the chosen membership", async () => {
+    const f = fixture("incoming");
+    const reference = "[[Destination/Clicked.md]]";
+    f.frontmatters.set(f.owner.path, { rootNodeProperties: ["left", "right"], left: reference, right: reference });
+    const result = f.host.requestLinkInput(f.request);
+    const ui = modal();
+    ui.type("Clipboard/A");
+    ui.key("Enter");
+    expect(notices.at(-1)).toContain("Choose a membership property");
+    expect(f.process).not.toHaveBeenCalled();
+    const choice = ui.content.descendants().find(el => el.tag === "select")!;
+    choice.value = "right";
+    choice.emit("change");
+    ui.key("Enter");
+    await expect(result).resolves.toMatchObject({ added: [f.a.path] });
+    expect(f.frontmatters.get(f.a.path)).toMatchObject({ related: [reference] });
+    expect(f.frontmatters.get(f.owner.path)).toMatchObject({ left: reference, right: [reference, "[[Clipboard/A.md]]"] });
+  });
 
   it("keeps ordinary search and stages unregistered input-only links without exposing Create", async () => {
     const f = fixture();

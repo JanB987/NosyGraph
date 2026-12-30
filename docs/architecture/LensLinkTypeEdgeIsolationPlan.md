@@ -167,7 +167,7 @@ Use **GPT-6.2 Sol, High reasoning, Standard speed**. The difficult parts are ove
 
 ## Implementation prompt
 
-> Implement the correction in `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\LensLinkTypeEdgeIsolationPlan.md`. Read the full plan and applicable repository instructions before editing.
+> Implement the correction in `docs/architecture/LensLinkTypeEdgeIsolationPlan.md`. Read the full plan and applicable repository instructions before editing.
 >
 > Lens LinkTypes must never authorize ordinary node-to-node edges or link springs, even when both endpoints are roots or the Lens is explicitly listed as Visible/Overlay. Keep their badges, target-only viewport contents, property truth, source/frame connectors, and container layout. Preserve ordinary edges from separately enabled Force/Direction definitions, including definitions sharing the same property. Implement definition/context-aware edge admission across full rebuild, incremental refresh, embedded/visible/overlay/replay paths; prevent Lens configuration from overwriting ordinary edge physics. Reconcile stale runtime edges without deleting valid overlapping edges or user notes/configuration. Do not use a draw-only fix or a global property blacklist.
 >

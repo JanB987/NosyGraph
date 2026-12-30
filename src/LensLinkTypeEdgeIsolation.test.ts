@@ -47,6 +47,31 @@ function fixture() {
 }
 
 describe("Lens LinkType edge isolation in the production engine", () => {
+  it("R2c.2 draws the active stored relationship between Lens siblings and refreshes it", () => {
+    const { engine, a, b, c, lens, force, update, edges } = fixture();
+    const cache = engine["app"].metadataCache;
+    const read = cache.getFileCache;
+    const data = { scope: ["[[C]]"] };
+    cache.getFileCache = file => file === b ? { frontmatter: data } : read(file);
+    force.linkDiscoveryDirection = "both";
+    update([lens, force]);
+    const definition = engine.getLensEmbeddedGraphDefinition(a.path, lens.definitionId)!;
+    expect(engine.expandEmbeddedGraph(a.path, definition)).toBe(true);
+    const [container] = engine["embeddedGraphContainers"].values();
+    const id = (path: string) => [...container.memberIds].find(key => engine["nodeMap"].get(key)?.sourcePath === path);
+    const sibling = () => edges().filter(edge => edge.from === id(b.path) && edge.to === id(c.path));
+    expect(sibling()).toEqual([expect.objectContaining({ definitionId: force.definitionId })]);
+    expect(engine["getEdgePhysics"](sibling()[0]).strength).toBe(0.11);
+    const zero = new O3LinkType(force.file, { property: "scope", linkForce: 0, linkDistance: 900 });
+    engine["refreshEmbeddedEdgeDefinitions"]([lens, force]);
+    engine.setActiveLinkTypes([lens, zero]);
+    engine["refreshEmbeddedEdgeDefinitions"]([lens, zero]);
+    expect(engine["getEdgePhysics"](sibling()[0])).toEqual({ strength: 0, preferredDistance: 900 });
+    data.scope = [];
+    engine.refreshMetadataRelationshipEdges(b);
+    expect(sibling()).toEqual([]);
+  });
+
   it("keeps three graph roots and a target-only Lens with zero relationship edges or physics input edges", () => {
     const { engine, a, b, c, lens, update, edges } = fixture();
     update([lens], [lens.definitionId, "scope"], [lens.definitionId, "scope"]);
@@ -183,3 +208,40 @@ describe("Lens LinkType edge isolation in the production engine", () => {
     expect(edges()).toContainEqual(expect.objectContaining({ from: a.path, to: b.path, definitionId: force.definitionId }));
   });
 });
+
+it("R2d resolves independent springs on visible edges and bounds the applied force", () => {
+  const { engine, force, lens, update, edges } = fixture();
+  const definition = (values: object) => new O3LinkType(force.file, { property: "scope", linkType: "Force Based", ...values });
+  engine.setLinkTypePhysics({ scope: { preferredDistance: 300, strength: 0.04 } });
+  update([lens, definition({ linkForce: "0" })], [force.definitionId]);
+  expect(edges()).toHaveLength(2);
+  const physics = () => engine["getEdgePhysics"](edges()[0]);
+  expect(physics()).toEqual({ preferredDistance: 300, strength: 0 });
+  expect(engine["springForce"](302, physics())).toBe(0);
+  expect(engine["getNodeConnectionCount"](engine["nodeMap"].get("A.md")!)).toBeGreaterThan(0);
+  for (const distance of [0, 10, 900]) {
+    engine.setActiveLinkTypes([lens, definition({ linkForce: 0.5, linkDistance: distance })]);
+    expect(engine["getPreferredDistanceForLinkType"]("scope")).toBe(distance);
+    expect(physics()).toEqual({ preferredDistance: distance, strength: 0.5 });
+    expect(engine["springForce"](distance + 2, physics())).toBe(1);
+    expect(engine["springForce"](distance + 10000, physics())).toBe(5);
+    expect(edges()).toHaveLength(2);
+  }
+  expect(engine["reheatSimulation"]).toHaveBeenCalledWith(0.15, "link definition physics");
+  engine.setActiveLinkTypes([definition({ linkDistance: 0, linkForce: " " })]);
+  expect(physics()).toEqual({ preferredDistance: 0, strength: 0.04 });
+});
+
+it.each([[0, 40, 0, 20], [25, 0, 25, 0], [0.5, 0.5, 0.5, 0.25], [undefined, undefined, 120, 0.5]])(
+  "R2d resolves final directional targets for %s and %s", (linkXAxis, linkYAxis, dx, dy) => {
+    const { engine, force, update, a, b, c } = fixture();
+    update([new O3LinkType(force.file, { property: "scope", linkType: "Direction Based", linkXAxis, linkYAxis })]);
+    engine["computeDirectionLockedTargets"]();
+    const targets = engine["directionLockedNodeTargets"];
+    const root = targets.get(a.path)!;
+    for (const child of [b, c]) {
+      const point = targets.get(child.path)!;
+      expect(point.x - root.x).toBeCloseTo(dx!);
+      expect(Math.abs(point.y - root.y)).toBeCloseTo(dy!);
+    }
+  });

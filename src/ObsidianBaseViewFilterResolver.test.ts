@@ -141,19 +141,19 @@ describe("ObsidianBaseViewFilterResolver", () => {
     });
   });
 
-  it("returns the seven task results from the reported db test Base filter", async () => {
+  it("keeps seven linked items in input order after case-insensitive path exclusion", async () => {
     const expected = [
-      "Start file/• Welcome.md",
-      "System/Templates/TEMPL • Task - V1.md",
-      "• task 123.md", "• task 3.md", "• task 2.md", "• task 4.md", "• task 5.md"
+      "Sample notes/• Overview.md",
+      "Tools/Patterns/MODEL • Item - V2.md",
+      "• item 123.md", "• item 3.md", "• item 2.md", "• item 4.md", "• item 5.md"
     ];
-    const notes = [...expected, "Test Files/• task 1.md"].map((path) =>
-      file(path, "md", { type: ["[[tpTask]]"] })
+    const notes = [...expected, "Hidden Items/• item 1.md"].map((path) =>
+      file(path, "md", { type: ["[[demoItem]]"] })
     );
     notes.push(file("Unrelated.md", "md", { type: ["[[Other]]"] }));
     const result = await resolveFilterResult({ and: [
-      'type.contains(link("tpTask"))',
-      '!file.path.contains("test files")'
+      'type.contains(link("demoItem"))',
+      '!file.path.contains("hidden items")'
     ] }, false, false, notes);
     expect(result.status).toBe("resolved");
     expect(result.files.map((candidate) => candidate.path)).toEqual(expected);

@@ -1,7 +1,9 @@
+import { mapping, startsFreeze } from "./gantt/EditAction";
+import { GanttView, GANTT_VIEW } from "./GanttView";
 import { describe, it, expect, vi } from "vitest";
 const { menus } = vi.hoisted(() => ({ menus: [] as Array<Array<{ title?: string; disabled?: boolean; click?: () => void }>> }));
 vi.mock("obsidian", () => ({
-  App: class {}, FileView: class {}, Component: class {}, EventRef: class {}, TFile: class {}, TFolder: class {}, Modal: class {}, Notice: class {},
+  App: class {}, EditableFileView: class {}, FileView: class {}, Component: class {}, EventRef: class {}, TFile: class {}, TFolder: class {}, Modal: class {}, Notice: class {},
   FuzzySuggestModal: class {}, Plugin: class {}, PluginSettingTab: class {}, MarkdownRenderChild: class {}, MarkdownView: class {}, Setting: class {},
   Menu: class {
     items: Array<{ title?: string; disabled?: boolean; click?: () => void }> = [];
@@ -31,7 +33,7 @@ function keyboardFixture() {
     menuOptions: { onCutSelectedNodes: cut },
     isEditableKeyboardTarget: () => false,
     getSelectedNodeCutRefs: () => [{ nodeId: "A", path: "A.md", origin: { kind: "graph-membership", ownerPath: "Lens.md" } }],
-    updateAltDragFreeze: vi.fn(), dragPointerClient: {},
+    dragPointerClient: {},
     normalizeKeyboardKey: (key: string) => key.toLowerCase()
   });
   const event = { key: "x", ctrlKey: true, preventDefault: vi.fn(), stopPropagation: vi.fn() };
@@ -186,4 +188,96 @@ describe("production graph Cut entry points", () => {
     expect(engine.replaceEmbeddedGraphInstance("Origin", { graphPath: "Lens.md", snapshots: [] })).toBe(true);
     expect(engine.expandEmbeddedGraph).toHaveBeenCalledWith("Origin", { graphPath: "Lens.md", snapshots: [], lens });
   });
+});
+
+it("R2f.1 resolves legacy keys without saving and keeps explicit F", async () => {
+  for (const [legacy, override, expected] of [[undefined, undefined, "alt"], [" ", undefined, "alt"],
+    ["F", undefined, "alt"], ["K", undefined, "k"], ["f", "f", "f"]]) {
+    const plugin = Object.assign(Object.create(BasesGraphPlugin.prototype), {
+      settings: {}, saveData: vi.fn(), loadData: async () => ({ freezeGraphKey: legacy, freezeKeyOverride: override })
+    });
+    await plugin.loadPluginSettings();
+    expect(plugin.settings.freezeGraphKey).toBe(expected);
+    expect(plugin.saveData).not.toHaveBeenCalled();
+  }
+  for (const key of ["b", "r", "shift", "g"]) expect(mapping({ freezeGraphKey: key }).problem).toBeTruthy();
+  expect(mapping({ ganttBarKey: "f" }).problem).toBe("");
+  for (const event of [{ ctrlKey: true }, { isComposing: true }, { getModifierState: () => true },
+    { target: { closest: () => true } }, { repeat: true }])
+    expect(startsFreeze({ key: "Alt", ...event } as unknown as KeyboardEvent)).toBeFalsy();
+});
+
+it("R2f.1 pauses before and during drag, tracks the pointer, releases and remaps", () => {
+  const { engine } = keyboardFixture();
+  Object.assign(engine, { requestRender: vi.fn(), freezeGraphKey: "alt", updateDraggedNodePositions: vi.fn(),
+    clientToWorld: () => ({ x: 2, y: 3 }), simulateForceLayout: () => 7 });
+  engine.onContainerKeyDown({ key: "f" });
+  expect(engine.simulate()).toBe(7);
+  engine.onContainerKeyDown({ key: "Alt", altKey: true });
+  expect(engine.simulate()).toBe(0);
+  engine.isDraggingNode = true;
+  engine.draggedNode = { pinned: true };
+  engine.onContainerKeyUp({ key: "q" });
+  expect(engine.simulate()).toBe(0);
+  expect(engine.updateDraggedNodePositions).toHaveBeenCalledWith(2, 3);
+  engine.onContainerKeyUp({ key: "Alt" });
+  expect(engine.simulate()).toBe(7);
+  engine.onContainerKeyDown({ key: "Alt" });
+  expect(engine.simulate()).toBe(0);
+  engine.setFreezeGraphKey("f");
+  engine.onContainerKeyDown({ key: "Alt" });
+  expect(engine.simulate()).toBe(7);
+  engine.onContainerKeyDown({ key: "f" });
+  expect(engine.simulate()).toBe(0);
+  engine.marqueeSelection = {};
+  engine.marqueeFrozenNodeIds = new Set(["n"]);
+  engine.releaseShortcuts();
+  expect(engine.marqueeFrozenNodeIds.size).toBe(0);
+  expect(engine.simulate()).toBe(7);
+  expect(engine.draggedNode.pinned).toBe(true);
+});
+
+it.each(["blank", "node", "lens"])("R2f.1 Alt press prioritizes %s", kind => {
+  const { engine } = keyboardFixture();
+  const hit = kind === "blank" ? null : { id: "n", embeddedInstanceId: kind === "lens" ? "L" : undefined };
+  Object.assign(engine, { clearNodeHoverPreview: vi.fn(), clearTopologyUpdateFreeze: vi.fn(), camera: {},
+    container: { focus() {}, ownerDocument: { querySelector: () => null } }, freezeGraphKey: "alt",
+    findGraphLensButtonAtScreenPosition: vi.fn(), findGraphLensResizeTargetAtScreenPosition: vi.fn(),
+    findGraphLensMoveHandleAtScreenPosition: vi.fn(), findActualNodeAtScreenPosition: () => hit,
+    findEmbeddedContainerAtScreenPosition: () => kind === "lens" ? { key: "L" } : null,
+    focusGraphLens: vi.fn(), graphStore: { isNodeSelected: () => true }, requestRender: vi.fn(),
+    captureDraggedNodeOrigins: vi.fn(), beginMarqueeSelection: vi.fn(), setGraphCursor: vi.fn() });
+  engine.onMouseDown({ button: 0, altKey: true });
+  expect(engine.beginMarqueeSelection).toHaveBeenCalledTimes(hit ? 0 : 1);
+  expect(engine.pressedNode).toBe(hit);
+  expect(engine.simulationFrozenByHotkey).toBe(true);
+});
+
+it("R2f.1 updates both open views and clears the previous hold", () => {
+  const graph = Object.assign(Object.create(BasesGraphView.prototype), { engine: { setFreezeGraphKey: vi.fn() } });
+  const gantt = Object.assign(Object.create(GanttView.prototype), { timeline: { disarmDates: vi.fn(), resetFreeze: vi.fn(), refreshHelp: vi.fn() } });
+  const plugin = Object.assign(Object.create(BasesGraphPlugin.prototype), { settings: { freezeGraphKey: "f" },
+    app: { workspace: { getLeavesOfType: (type: string) => [{ view: type === GANTT_VIEW ? gantt : graph }] } } });
+  plugin.applyFreezeGraphKeyToOpenViews();
+  expect(graph.engine.setFreezeGraphKey).toHaveBeenCalledWith("f");
+  expect(gantt.timeline.resetFreeze).toHaveBeenCalledOnce();
+  expect(gantt.timeline.refreshHelp).toHaveBeenCalledOnce();
+});
+
+it("R5a skips idle releases and prevents Graph badge reactivation by repeat or popup", () => {
+  const { engine } = keyboardFixture();
+  const doc = { querySelectorAll: () => [{ getClientRects: () => [1] }] };
+  Object.assign(engine, { showAllLinkTypeBadgesKey: "b", requestRender: vi.fn(), container: { ownerDocument: doc } });
+  engine.releaseShortcuts();
+  engine.onContainerKeyDown({ key: "b" });
+  expect(engine.requestRender).not.toHaveBeenCalled();
+  doc.querySelectorAll = () => [];
+  engine.onContainerKeyDown({ key: "b" });
+  expect(engine.showAllLinkTypeBadgesHeld).toBe(true);
+  engine.releaseShortcuts();
+  engine.onContainerKeyDown({ key: "b", repeat: true });
+  expect(engine.showAllLinkTypeBadgesHeld).toBe(false);
+  engine.onContainerKeyDown({ key: "b" });
+  engine.onContainerKeyUp({ key: "b" });
+  expect(engine.showAllLinkTypeBadgesHeld).toBe(false);
 });

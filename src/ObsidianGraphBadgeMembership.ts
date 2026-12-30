@@ -30,7 +30,10 @@ export function planGraphBadgeMembership(
   const lensDefinition = context.kind === "lens" ? getGraphMarkdownFile(app, context.definitionId) : undefined;
   const reasons = context.kind === "unavailable" ? context.reason : "";
   const normalized = (name: string) => name.trim().toLowerCase();
-  const candidateKeys = (frontmatter: Record<string, unknown>): string[] => {
+  const candidateKeys = (
+    frontmatter: Record<string, unknown>,
+    expectedDirection?: "incoming" | "outgoing"
+  ): string[] => {
     if (context.kind === "unavailable") return [];
     const config = getConfig();
     if (context.kind === "note") {
@@ -38,7 +41,8 @@ export function planGraphBadgeMembership(
     }
     if (!lensDefinition || getGraphMarkdownFile(app, context.definitionId) !== lensDefinition) return [];
     const current = new O3LinkType(lensDefinition, app.metadataCache.getFileCache(lensDefinition)?.frontmatter, config.linkTypePropertyKeys);
-    if (current.semantic !== "lens" || !current.isValid || current.linkDiscoveryDirection !== "outgoing") return [];
+    if (current.semantic !== "lens" || !current.isValid) return [];
+    if (expectedDirection && current.linkDiscoveryDirection !== expectedDirection) return [];
     const expected = new Set(context.readProperties.map(normalized));
     const properties = new Set(current.properties.map(normalized));
     if (expected.size !== properties.size || [...expected].some((key) => !properties.has(key))) return [];
@@ -51,12 +55,31 @@ export function planGraphBadgeMembership(
       if (context.kind === "unavailable" || !owner || !reference
         || getGraphMarkdownFile(app, context.ownerPath) !== owner
         || getGraphMarkdownFile(app, context.referencePath) !== reference) return [];
+      if (context.kind === "lens") {
+        const config = getConfig();
+        const current = lensDefinition
+          ? new O3LinkType(lensDefinition, app.metadataCache.getFileCache(lensDefinition)?.frontmatter, config.linkTypePropertyKeys)
+          : undefined;
+        const direction = current?.linkDiscoveryDirection;
+        if (!current || current.semantic !== "lens" || !current.isValid
+          || (direction !== "incoming" && direction !== "outgoing")) return [];
+        const holder = direction === "incoming" ? reference : owner;
+        const holderPath = direction === "incoming" ? context.referencePath : context.ownerPath;
+        const peerPath = direction === "incoming" ? context.ownerPath : context.referencePath;
+        const frontmatter = app.metadataCache.getFileCache(holder)?.frontmatter ?? {};
+        return candidateKeys(frontmatter, direction)
+          .filter((property) => graphPropertyContainsNote(app, frontmatter[property], peerPath, holderPath))
+          .map((property) => Object.freeze({
+            ownerPath: context.ownerPath, referencePath: context.referencePath, property,
+            ...(direction === "incoming" ? { direction: "incoming" as const } : {}),
+            lensDefinitionId: context.definitionId
+          }));
+      }
       const frontmatter = app.metadataCache.getFileCache(owner)?.frontmatter ?? {};
       return candidateKeys(frontmatter)
         .filter((property) => graphPropertyContainsNote(app, frontmatter[property], context.referencePath, context.ownerPath))
         .map((property) => Object.freeze({
-          ownerPath: context.ownerPath, referencePath: context.referencePath, property,
-          ...(context.kind === "lens" ? { lensDefinitionId: context.definitionId } : {})
+          ownerPath: context.ownerPath, referencePath: context.referencePath, property
         }));
     },
     append: async (destination, entries) => {
@@ -67,7 +90,12 @@ export function planGraphBadgeMembership(
       }
       return new ObsidianGraphRootPropertyMutationHandler(app).appendBadgeMembership(
         destination, owner, reference, entries,
-        (frontmatter) => candidateKeys(frontmatter).includes(destination.property)
+        (frontmatter) => candidateKeys(
+          frontmatter,
+          context.kind === "lens"
+            ? destination.direction === "incoming" ? "incoming" : "outgoing"
+            : undefined
+        ).includes(destination.property)
       );
     }
   };

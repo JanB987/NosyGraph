@@ -66,6 +66,20 @@ describe("GraphLegacyExpansionService", () => {
     expect(harness.toggles).toEqual(["root.md::related:true"]);
   });
 
+  it("keeps a shared member expanded until its final owner closes", () => {
+    const h = createHarness({
+      "root.md": [target("C.md")], "other.md": [target("C.md")], "C.md": [target("D.md")]
+    });
+    h.service.toggle("root.md", "related");
+    h.service.toggle("C.md", "related");
+    h.service.toggle("other.md", "related");
+    h.service.toggle("root.md", "related");
+    expect(h.currentFiles.has("D.md")).toBe(true);
+    expect(h.expansionParent.get("C.md::related")).toBe("other.md::related");
+    h.service.toggle("other.md", "related");
+    expect(h.currentFiles.has("D.md")).toBe(false);
+  });
+
   it("collapses nested expansion subtrees in one operation", () => {
     const harness = createHarness({
       "root.md": [target("child.md")],

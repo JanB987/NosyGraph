@@ -135,7 +135,7 @@ Official references checked 2026-11-20: [Model guidance](https://learn.chatgpt.c
 
 ## Implementation prompt
 
-> Implement `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\LinkTypeBadgeIconPlan.md`. Read the complete plan and applicable repository instructions first, then inspect current source.
+> Implement `docs/architecture/LinkTypeBadgeIconPlan.md`. Read the complete plan and applicable repository instructions first, then inspect current source.
 >
 > Preserve the existing lens default `scan-search` and add a note-level `linkTypeIcon` override for all LinkType badges, supporting registered Obsidian/Lucide icon names and emoji/text symbols. Follow the plan's deterministic name-versus-text interpretation, including explicit `text:` values; render text safely and preserve full emoji sequences. Missing, blank, invalid, or unknown icon names fall back to the type default without disabling the LinkType. Share resolution between the live badge-rendering paths, keep semantic styling and definition identity independent of the glyph, propagate metadata through the touched badge projections, and refresh icon-only edits correctly. Add the existing settings property-key mapping and README examples; do not add an icon picker, image support, or a runtime migration.
 >

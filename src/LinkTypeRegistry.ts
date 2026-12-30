@@ -25,7 +25,8 @@ export class LinkTypeRegistry {
     app: App,
     folderPath: string,
     identifiers: Partial<NoteTypeIdentifierSettings> = DEFAULT_NOTE_TYPE_IDENTIFIERS,
-    propertyKeys: Partial<LinkTypePropertyKeys> = DEFAULT_LINK_TYPE_PROPERTY_KEYS
+    propertyKeys: Partial<LinkTypePropertyKeys> = DEFAULT_LINK_TYPE_PROPERTY_KEYS,
+    private readonly readLatest?: (file: TFile) => Promise<Record<string, unknown> | null>
   ) {
     this.app = app;
     this.folderPath = this.normalizeFolderPath(folderPath);
@@ -139,12 +140,16 @@ export class LinkTypeRegistry {
     return this.allLinkTypes.find((linkType) => linkType.file.path === normalizedPath);
   }
 
+  parseDefinition(file: TFile, fm: Record<string, unknown> | null | undefined): O3LinkType | undefined {
+    if (!fm || !frontmatterMatchesIdentifier(fm, this.identifiers.linkType, this.app, file.path)) return undefined;
+    return new O3LinkType(file, fm, this.propertyKeys, this.identifiers.linkType.property);
+  }
+
   private async loadFiles(files: readonly TFile[]): Promise<void> {
     for (const file of files) {
-      const fm = await this.readFrontmatter(file);
-      if (!frontmatterMatchesIdentifier(fm, this.identifiers.linkType)) continue;
-
-      const linkType = new O3LinkType(file, fm, this.propertyKeys);
+      const fm = this.readLatest ? await this.readLatest(file) : await this.readFrontmatter(file);
+      const linkType = this.parseDefinition(file, fm);
+      if (!linkType) continue;
       const properties = linkType.properties
         .map((property) => String(property ?? "").trim().toLowerCase())
         .filter(Boolean);

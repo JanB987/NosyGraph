@@ -31,7 +31,7 @@ export class ObsidianGraphNodeOpenHandler {
     const route = resolveGraphNodeOpenRoute({
       graphCapable: await this.options.isGraphCapable(target.path),
       graphTab: this.options.graphTab === true,
-      newTab: request.newTab,
+      newTab: request.newTab ?? false,
       sourcePinned: sourceLeaf.getViewState().pinned === true
     });
 

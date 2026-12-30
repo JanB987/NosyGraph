@@ -1,5 +1,4 @@
 import type { GraphNode } from "../core/types.js";
-import type { LinkQuickSwitcherSelection } from "../components/LinkQuickSwitcher";
 import type { BadgeInteraction, GraphLinkDropIntent } from "./GraphEngine.js";
 import type { LinkTypeDefinition } from "../link-types/types.js";
 import type { GraphLinkMutationCommand } from "./GraphMutationService.js";
@@ -58,7 +57,7 @@ export class GraphInteractionService {
 
   buildQuickSwitcherCommand(
     session: GraphLinkQuickSwitcherSession,
-    _selection: LinkQuickSwitcherSelection,
+    _selection: { childPath: string },
     childReference: string,
   ): GraphLinkMutationCommand {
     return {

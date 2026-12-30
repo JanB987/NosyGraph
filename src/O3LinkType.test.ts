@@ -152,3 +152,15 @@ describe("O3LinkType badge icon frontmatter", () => {
     expect(definition.isValid).toBe(true);
   });
 });
+
+it("V3e reads mapped and default badge positions safely", () => {
+  for (const side of ["over", "under", "left", "right"]) {
+    const fm = { "badge position": " " + side.toUpperCase(), placement: "right" };
+    expect(new O3LinkType(file("A.md"), fm).badgePosition).toBe(side);
+    expect(new O3LinkType(file("A.md"), fm, { badgePosition: "placement" }).badgePosition).toBe("right");
+  }
+  for (const raw of ["", ["under"], 1, "other", null]) {
+    expect(new O3LinkType(file("A.md"), { "badge position": raw }).badgePosition).toBeUndefined();
+  }
+  expect(new O3LinkType(file("A.md"), { property: "left" }, { badgePosition: "Property" }).badgePosition).toBeUndefined();
+});

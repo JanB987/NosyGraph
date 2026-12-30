@@ -107,7 +107,7 @@ class GraphRootInputModal extends Modal {
         const score = this.scoreFile(file, this.query);
         return score === null ? null : { kind: "file" as const, file, score };
       })
-      .filter((item): item is RootInputItem => item !== null)
+      .filter((item) => item !== null)
       .sort((a, b) => b.score - a.score || this.getItemTitle(a).localeCompare(this.getItemTitle(b)))
       .slice(0, 30);
 
@@ -171,7 +171,7 @@ class GraphRootInputModal extends Modal {
       this.close();
     } catch (error) {
       this.completed = false;
-      console.error("[GraphRootInput] Failed to add root node:", error);
+      console.error("[GraphRootInput] Failed to add root node:");
       new Notice("Failed to add graph root node.");
     }
   }

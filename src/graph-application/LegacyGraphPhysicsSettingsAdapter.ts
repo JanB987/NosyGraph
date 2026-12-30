@@ -1,3 +1,4 @@
+import { positionNumber, type PositionField } from "../graph-domain/GraphPhysicsSettings";
 import type { LinkTypeId } from "../graph-domain/graph-identifiers";
 import type {
   GraphLinkPhysicsPolicySources,
@@ -13,6 +14,7 @@ export interface LegacyGraphSimulationSettingsRead {
 }
 
 export interface LegacyGraphLinkTypePhysicsRead {
+  positionInputs?: Partial<Record<PositionField, string>>;
   property: string;
   linkType?: string;
   linkDistance?: number;
@@ -47,19 +49,21 @@ export class LegacyGraphPhysicsSettingsAdapter {
     for (const linkType of this.source.activeLinkTypes) {
       const id = normalizeLinkTypeId(linkType.property);
       if (!id) continue;
+      const explicit = (key: PositionField) =>
+        positionNumber(linkType.positionInputs ? linkType.positionInputs[key] : linkType[key]);
       const directionBased = linkType.linkType === "Direction Based";
       linkPolicies.set(id, {
         activeDefinition: directionBased
           ? {
               mode: "direction",
               direction: linkType.linkDirection,
-              xSpacing: linkType.linkXAxis,
-              ySpacing: linkType.linkYAxis
+              xSpacing: explicit("linkXAxis"),
+              ySpacing: explicit("linkYAxis")
             }
           : {
               mode: "force",
-              preferredDistance: linkType.linkDistance,
-              strength: linkType.linkForce
+              preferredDistance: explicit("linkDistance"),
+              strength: explicit("linkForce")
             },
         runtimeOverride: normalizedOverrides.get(id)
       });

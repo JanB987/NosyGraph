@@ -26,8 +26,13 @@ The executable inventory still reports six blocked ownership areas and zero remo
 | Physics loop | Force calculation, integration, confinement, anchoring, settling, animation scheduling, drag constraints, freezes, pins, and direction-target behavior remain in the legacy loop. | src/GraphEngine.ts, src/GraphView.ts |
 | Legacy read and parity evidence | Snapshot, kinematics, physics-input, shadow-observer, shadow-sample, and parity diagnostics read copied state from GraphEngine. | src/GraphEngine.ts, src/graph-application/LegacyGraphSnapshotAdapter.ts, src/graph-application/LegacyGraphPhysicsReadAdapter.ts, src/graph-application/GraphPhysicsShadow*.ts |
 | Host hydration and persistence | Obsidian metadata reads, relationship refresh, graph-note hydration, view-state migration, writes, rename/delete handling, and reopen behavior remain connected to the legacy view/state path. | src/GraphView.ts, src/main.ts, src/O3GraphState.ts, src/O3GraphStateStore.ts |
-| Excluded legacy view tree | The older src/graph and src/views files still import GraphEngine/view types and reference unavailable Working Memory modules. | src/graph/**/*.ts, src/views/**/*.ts |
 
 ## E12 cleanup decision
 
 The audit was re-run for E11. No entry is removable, so E12 intentionally deletes nothing. Every candidate legacy adapter, executor, collection, solver path, and shadow service still has either a live caller or an evidence dependency. The nested duplicate tree identified by E10 remains a separate local cleanup candidate and is not part of the source ownership cutover.
+
+## Working Memory extraction
+
+The 0.4.0 review traced imports across source and tests and checked the production bundle. Six files depended on missing Working Memory workspace, document, table, filter and sidebar services. The one incoming dependency was a type import from the detached mutation service. That service now accepts the graph core's existing root and expansion state type.
+
+The disconnected files were retired from the plugin source. Their original versions remain in tag `0.3.1` under `src/graph/` (GraphDocumentStateManager, GraphPaneRuntimeManager, GraphPaneUiController, GraphRenderQueryService and GraphSidebarController) and `src/views/` (GraphViewStateStore). The live Obsidian data store, view, engine and graph application layer remain in use. The standalone renderer and interaction helpers under `src/graph/` remain covered by the full check.

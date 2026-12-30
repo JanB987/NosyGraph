@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TFile, type App } from "obsidian";
 
 vi.mock("obsidian", () => ({
-  FileView: class {}, Modal: class {}, Component: class {}, TFile: class {},
+  EditableFileView: class {}, FileView: class {}, Modal: class {}, Component: class {}, TFile: class {},
   TFolder: class {}, Menu: class {}, Notice: class {},
   parseYaml: (value: string) => JSON.parse(value),
   stringifyYaml: (value: unknown) => JSON.stringify(value, null, 2)
@@ -110,12 +110,10 @@ describe("graph-note root-property rename integration", () => {
     }
   });
 
-  it("retains legacy and custom property-key support without changing YAML key casing", async () => {
-    const f = fixture({ ROOTS: ["[[Notes/Old title]]"], RootSources: ["parts"], parts: "[[Old title]]" });
-    f.view.graphPropertyKeys = { ...DEFAULT_GRAPH_PROPERTY_KEYS, rootNodes: "roots", rootNodeProperties: "rootSources" };
-    expect(await f.view.updateGraphRootNodesForRenamedPath(f.graph, options.oldPath, f.renamed)).toBe(true);
-    expect(f.frontmatter()).toEqual({ ROOTS: ["[[Notes/New title]]"], RootSources: ["parts"], parts: "[[Notes/New title]]" });
-  });
+  it.each([false, true])("updates remapped and canonical aliases when included=%s", async (included) => { const f = fixture({ ROOTS: ["[[Notes/Old title]]"], RootNodes: "[[Notes/Old title]]", RootSources: included ? ["parts", "roots", "rootNodes"] : ["parts"], parts: "[[Old title]]" }); f.view.graphPropertyKeys = { ...DEFAULT_GRAPH_PROPERTY_KEYS, rootNodes: "roots", rootNodeProperties: "rootSources" }; await f.view.updateGraphRootNodesForRenamedPath(f.graph, options.oldPath, f.renamed); expect(f.frontmatter()).toEqual({ ROOTS: [included ? "[[Notes/New title]]" : "[[Notes/Old title]]"], RootNodes: included ? "[[Notes/New title]]" : "[[Notes/Old title]]", RootSources: included ? ["parts", "roots", "rootNodes"] : ["parts"], parts: "[[Notes/New title]]" }); });
+
+  it("renames default rootNodes and roots aliases", async () => { const f = fixture({ ROOTS: "[[Notes/Old title]]", rootNodes: "[[Notes/Old title]]" }, ["roots", "rootNodes"]); await f.view.updateGraphRootNodesForRenamedPath(f.graph, options.oldPath, f.renamed); expect(f.frontmatter()).toEqual({ ROOTS: "[[Notes/New title]]", rootNodes: "[[Notes/New title]]" }); });
+
 
   it("uses the latest document and leaves an already updated property alone", async () => {
     const f = fixture({ rootNodeProperties: ["parts"], parts: ["[[Old title]]"] });

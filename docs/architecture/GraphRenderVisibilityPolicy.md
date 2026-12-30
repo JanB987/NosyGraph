@@ -22,7 +22,9 @@ The policy also calculates a minimum one-screen-pixel relationship width after z
 
 ## Badge contract
 
-Outside marquee and drag suppression, a node renders badges when it is selected, is the current drop target, or show-all mode is held. Populated relationships do not make badges appear on unselected nodes; selection remains the normal way to expose a node's configured badges.
+Graph shows ordinary, parent and Lens badges for selected instances or while the active view holds Show all badges. Marquee selection and dragged sources suppress them. Hover, drop proximity, relationship presence and saved expansion state never grant visibility. Release, blur and deactivation restore selection-only display.
+
+Project definitions remain available independently of selection, including empty targets. Removing a control removes its hit region and leaves Lens membership and expansion intact. Graph cards in Gantt use local occurrence selection and the same reveal shortcut. Gantt rows in either host keep their own rail behavior.
 
 ## Runtime status
 

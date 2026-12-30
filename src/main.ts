@@ -1,16 +1,24 @@
+import { updateGroupIndex } from "./gantt/GroupMembership";
+import { LinkTypesModal } from "./LinkTypesModal";
+import { resolveProjectMembership } from "./ProjectMembership";
+import { defaultFreeze, loadedFreeze, mapping, modes, shortcuts, shortcutFields, shortcutError, shortcutLabels, keyFor, type Shortcut, type EditSettings, type Mode } from "./gantt/EditAction";
+import { isNavigationContent } from "./O3GraphStateStore";
+import { GanttView, GANTT_VIEW } from "./GanttView";
+import { GraphRootDrop } from "./GraphRootDrop";
 import { ObsidianGraphNodeCutHost, isGraphNodeCutHolder, type GraphCutChange } from "./ObsidianGraphNodeCutHost";
 import type { GraphNodeCutSelection } from "./graph-application/GraphNodeCutService";
-import { resolveEffectiveRootProperties } from "./GraphRootPropertyResolver";
+import { resolveEffectiveRootProperties, writableRootProperties } from "./GraphRootPropertyResolver";
 import { reconcileRootSnapshots } from "./GraphRootSnapshotReconciliation";
 import { resolveVisibleRelationshipDefinitions, resolveVisibleRelationshipSelector } from "./graph-application/GraphRelationshipEdgePolicy";
 import { isBadgeMembershipWriteActive } from "./GraphDocumentMutationQueue";
 import { resolveGraphPropertyFiles } from "./ObsidianGraphNoteLinkPaste";
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- NosyGraph parses Obsidian frontmatter, Bases data, and persisted graph JSON whose shapes are validated at runtime. */
-import { App, MarkdownRenderChild, Notice, parseYaml, Plugin, PluginSettingTab, Setting, TFile, TFolder, WorkspaceLeaf, type Editor, type MarkdownFileInfo, type MenuItem } from "obsidian";
+import { App, MarkdownView, MarkdownRenderChild, Notice, parseYaml, stringifyYaml, Plugin, PluginSettingTab, Setting, TFile, TFolder, WorkspaceLeaf, type Editor, type MarkdownFileInfo, type MenuItem, type SettingDefinitionItem } from "obsidian";
 import { BASES_GRAPH_VIEW, BasesGraphView } from "./GraphView";
 import { GRAPH_TAB_MARKDOWN_VIEW, GraphTabMarkdownView } from "./GraphTabMarkdownView";
 import { readGraphTabPanelWidths, renameGraphTabPanelWidths } from "./graph-application/GraphTabPanelWidths";
 import { ObsidianGraphTabController } from "./ObsidianGraphTabController";
+import { DefaultLenses, normalizeDefaultLenses } from "./DefaultLenses";
 import { isObsidianGraphCapable } from "./ObsidianGraphCapability";
 import { GraphEngine, type EmbeddedGraphDefinition, type GraphLineStyle } from "./GraphEngine";
 import { O3GraphState, type O3GraphRuntimeNodeSnapshot, type O3GraphRuntimeState } from "./O3GraphState";
@@ -23,7 +31,7 @@ import { BadgeMembershipPreference, BADGE_MEMBERSHIP_DESCRIPTION, BADGE_MEMBERSH
 import { ObsidianGraphLinkMutationHandler } from "./ObsidianGraphLinkMutationHandler";
 import { ObsidianGraphNodeOpenHandler } from "./ObsidianGraphNodeOpenHandler";
 import { ObsidianGraphRootInputHandler } from "./ObsidianGraphRootInputHandler";
-import { ObsidianGraphRootPropertyMutationHandler } from "./ObsidianGraphRootPropertyMutationHandler";
+import { offerRootConfiguration, ObsidianGraphRootPropertyMutationHandler } from "./ObsidianGraphRootPropertyMutationHandler";
 import { ExportGraphImageModal } from "./ExportGraphImageModal";
 import { ObsidianTemplaterAdapter } from "./ObsidianTemplaterAdapter";
 import { ConfirmTemplaterBatchModal } from "./ConfirmTemplaterBatchModal";
@@ -43,7 +51,7 @@ import {
   type NoteTypeIdentifier,
   type NoteTypeIdentifierSettings,
   frontmatterMatchesIdentifier,
-  identifierFrontmatterValue,
+  identifierFrontmatterValue, identifierYaml, validIdentifier, identifierMode, tagIdentifier,
   normalizeNoteTypeIdentifiers
 } from "./NoteTypeIdentifier";
 import {
@@ -81,18 +89,25 @@ function normalizeFolderPath(raw: unknown): string {
   return String(raw ?? "").trim().replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
-interface BasesGraphPluginSettings {
+interface BasesGraphPluginSettings extends EditSettings {
   defaultNodeDragHoldDurationMs: number;
   defaultNodeLimit: number;
   defaultSourceLimit: number;
   defaultRootNodeProperties: string[];
-  defaultActiveGroups: string[];
+  rootDefaultsInitialized: boolean;
+  defaultActiveStyleRules: string[];
+  defaultLenses: string[];
+  includeMilestones?: boolean;
+  defaultGanttSchedules?: string[];
   defaultVisibleLinkTypes: string[];
   defaultAutoExpandDroppedLinkTypes: boolean;
   badgeInputAddToMembership: boolean;
   defaultBadgeFarViewThreshold: number;
   graphNoteTemplatePath: string;
   graphTabPanelWidths: Record<string, number>;
+  groupFolder: string;
+  styleRuleFolder: string;
+  groupTypeAssignmentKey: string;
   linkTypeFolder: string;
   rootNodeRingColor: string;
   activeNodeRingColor: string;
@@ -115,14 +130,18 @@ const DEFAULT_SETTINGS: BasesGraphPluginSettings = {
   defaultNodeDragHoldDurationMs: 180,
   defaultNodeLimit: 200,
   defaultSourceLimit: 5000,
-  defaultRootNodeProperties: [],
-  defaultActiveGroups: [],
+  defaultRootNodeProperties: ["rootNodes"], rootDefaultsInitialized: true,
+  defaultActiveStyleRules: [],
+  defaultLenses: [],
   defaultVisibleLinkTypes: [],
   defaultAutoExpandDroppedLinkTypes: true,
   badgeInputAddToMembership: true,
   defaultBadgeFarViewThreshold: 0.55,
   graphNoteTemplatePath: "",
   graphTabPanelWidths: {},
+  groupFolder: "",
+  styleRuleFolder: "",
+  groupTypeAssignmentKey: "assignmentProperty",
   linkTypeFolder: "O3/LinkTypes",
   rootNodeRingColor: "#6eaaff",
   activeNodeRingColor: "#ff6b6b",
@@ -131,8 +150,8 @@ const DEFAULT_SETTINGS: BasesGraphPluginSettings = {
   nearestActiveLinkedNodeIndicatorOpacityPercent: 45,
   nearestActiveLinkedNodeMaxHops: 8,
   nearestActiveLinkedNodeMaxVisited: 1000,
-  showAllLinkTypeBadgesKey: "b",
-  freezeGraphKey: "f",
+  showAllLinkTypeBadgesKey: shortcuts.showAllLinkTypeBadgesKey.initial,
+  freezeGraphKey: defaultFreeze,
   subnodeOpacityPercent: 78,
   iconOpacityPercent: 100,
   graphPropertyKeys: { ...DEFAULT_GRAPH_PROPERTY_KEYS },
@@ -143,12 +162,14 @@ const DEFAULT_SETTINGS: BasesGraphPluginSettings = {
 
 export default class BasesGraphPlugin extends Plugin {
   settings: BasesGraphPluginSettings = { ...DEFAULT_SETTINGS };
+  private storedSettings: Record<string, unknown> = {};
   private settingsWriteQueue: Promise<void> = Promise.resolve();
   readonly badgeMembershipPreference = new BadgeMembershipPreference(
     () => this.settings.badgeInputAddToMembership,
     (value) => this.queueSettingsWrite(value)
   );
-  private markdownGraphSwitchActions = new Map<WorkspaceLeaf, HTMLElement>();
+  private markdownOptions = new Map<WorkspaceLeaf, { current(): boolean; close(): void }>();
+  private markdownGraphSwitchActions = new Map<WorkspaceLeaf, { remove(): void; matches(): boolean }>();
   private graphNodeClipboard = new GraphNodeClipboardState();
   private renderedGraphEmbeds = new Set<O3GraphEmbedRenderChild>();
   private nodeCutHost = new ObsidianGraphNodeCutHost(
@@ -159,14 +180,18 @@ export default class BasesGraphPlugin extends Plugin {
     (paths, text) => this.graphNodeClipboard.remember(paths, text)
   );
   private lastGraphCapableFilePath = "";
+  private defaultLenses = new DefaultLenses(this.app);
   private graphTabs = new ObsidianGraphTabController(this.app, file => this.isGraphCapableFile(file));
   private lastGraphTabSourceLeaf: WorkspaceLeaf | null = null;
 
   async onload() {
     await this.loadPluginSettings();
+    this.configureDefaultLenses();
     this.addSettingTab(new BasesGraphSettingTab(this.app, this));
     this.triggerStyleSettingsReparse();
 
+    this.registerHoverLinkSource(GANTT_VIEW, { display: "NosyGraph Gantt", defaultMod: true });
+    this.registerView(GANTT_VIEW, leaf => new GanttView(leaf, () => this.settings, this.defaultLenses, BASES_GRAPH_VIEW, this.getBadgeInputIntegration()));
     this.registerView(
       BASES_GRAPH_VIEW,
       (leaf: WorkspaceLeaf) =>
@@ -176,7 +201,7 @@ export default class BasesGraphPlugin extends Plugin {
           this.settings.defaultNodeLimit,
           this.settings.defaultSourceLimit,
           this.settings.defaultRootNodeProperties,
-          this.settings.defaultActiveGroups,
+          this.settings.defaultActiveStyleRules,
           this.settings.defaultVisibleLinkTypes,
           this.settings.defaultAutoExpandDroppedLinkTypes,
           this.settings.linkTypeFolder,
@@ -200,7 +225,11 @@ export default class BasesGraphPlugin extends Plugin {
           this.settings.defaultBadgeFarViewThreshold,
           this.getBadgeInputIntegration(),
           this.nodeCutHost,
-          this.graphTabs
+          this.graphTabs,
+          this.defaultLenses,
+          () => this.settings.defaultGanttSchedules,
+          () => ({ groupFolder: this.settings.groupFolder, styleRuleFolder: this.settings.styleRuleFolder,
+            groupTypeAssignmentKey: this.settings.groupTypeAssignmentKey })
         )
     );
     this.registerView(GRAPH_TAB_MARKDOWN_VIEW, leaf => new GraphTabMarkdownView(leaf, this.graphTabs, {
@@ -218,14 +247,27 @@ export default class BasesGraphPlugin extends Plugin {
       }
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      updateGroupIndex(this.app);
       this.graphTabs.rename(oldPath, file.path);
       void this.rekeyFileSettings(oldPath, file.path);
       if (!(file instanceof TFile)) return;
+      this.refreshMarkdownHeaders();
       void this.reconcileRenamedLinkTypeReference(file, oldPath);
     }));
     this.registerDomEvent(document, "paste", (event) => {
       this.handleGraphNodeLinksPropertiesPaste(event);
     }, { capture: true });
+    this.addCommand({
+      id: "project-options",
+      name: "Project options…",
+      checkCallback: checking => {
+        const workspace = this.app.workspace;
+        const view = workspace.getActiveViewOfType(BasesGraphView) ?? workspace.getActiveViewOfType(GanttView)
+          ?? workspace.getActiveViewOfType(MarkdownView);
+        return this.projectOptions(view?.leaf ?? null, checking);
+      }
+    });
+
     this.addCommand({
       id: "open-graph",
       name: "Open Graph",
@@ -299,7 +341,7 @@ export default class BasesGraphPlugin extends Plugin {
                 const path = await view.exportGraphAsImage(request);
                 new Notice(`Graph image exported to ${path}`);
               } catch (error) {
-                console.error("Failed to export graph image:", error);
+                console.error("Failed to export graph image:");
                 new Notice(`Graph image export failed: ${String(error instanceof Error ? error.message : error)}`);
               }
             }
@@ -428,18 +470,40 @@ export default class BasesGraphPlugin extends Plugin {
       if (file) this.graphTabs.observeActiveNote(leaf, file.path);
       else this.graphTabs.refresh();
     }));
-    this.registerEvent(this.app.workspace.on("layout-change", () => this.graphTabs.refresh()));
-    this.registerEvent(this.app.vault.on("delete", () => this.graphTabs.refresh()));
-    this.registerEvent(this.app.metadataCache.on("resolved", () => this.graphTabs.refresh()));
-    this.app.workspace.onLayoutReady(() => this.graphTabs.refresh());
-
-    this.registerEvent(this.app.metadataCache.on("changed", (file) => {
+    this.registerEvent(this.app.workspace.on("layout-change", () => {
       this.graphTabs.refresh();
-      const leaf = this.app.workspace.getMostRecentLeaf();
-      if (!leaf || !(file instanceof TFile)) return;
-      const leafFile = this.resolveLeafFile(leaf);
-      if (!leafFile || leafFile.path !== file.path) return;
-      this.syncMarkdownGraphSwitchAction(leaf);
+      this.refreshMarkdownHeaders();
+    }));
+    this.registerEvent(this.app.vault.on("delete", (file) => {
+      updateGroupIndex(this.app);
+      this.refreshMarkdownHeaders();
+      if (this.settings.defaultLenses.length && file instanceof TFile && file.extension === "md") {
+        this.applyGraphCapableNoteDefaultsToOpenViews();
+      } else this.graphTabs.refresh();
+    }));
+    this.registerEvent(this.app.metadataCache.on("resolved", () => this.graphTabs.refresh()));
+    this.app.workspace.onLayoutReady(() => {
+      this.refreshMarkdownHeaders();
+      if (this.settings.defaultLenses.length) this.applyGraphCapableNoteDefaultsToOpenViews();
+      else this.graphTabs.refresh();
+    });
+
+    this.registerEvent(this.app.metadataCache.on("changed", (file, content) => {
+      updateGroupIndex(this.app, file);
+      if (isNavigationContent(file, content)) return;
+      if (this.settings.defaultLenses.length && file instanceof TFile) {
+        if (this.defaultLenses.matchesReference(file)) this.applyGraphCapableNoteDefaultsToOpenViews();
+        else {
+          this.defaultLenses.update(file);
+          for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
+            if (leaf.view instanceof BasesGraphView) void leaf.view.refreshDefaultLenses(file);
+          }
+        }
+      }
+      this.graphTabs.refresh();
+      for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+        if (this.readLeafViewFile(leaf) === file) this.syncMarkdownGraphSwitchAction(leaf);
+      }
     }));
 
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file, _source, sourceLeaf) => {
@@ -543,7 +607,7 @@ export default class BasesGraphPlugin extends Plugin {
         new Notice("Selected graph node links are already present in this property.");
       }
     }).catch((error) => {
-      console.error("Failed to paste graph node links into property:", error);
+      console.error("Failed to paste graph node links into property:");
       new Notice("Failed to add graph node links to property.");
     });
   }
@@ -563,7 +627,7 @@ export default class BasesGraphPlugin extends Plugin {
       try {
         host.refreshAfterBadgeClipboardBatch(write, result);
       } catch (error) {
-        console.error("[NosyGraph] Failed to refresh a graph after adding badge links:", error);
+        console.error("[NosyGraph] Failed to refresh a graph after adding badge links:");
       }
     }
   };
@@ -577,7 +641,7 @@ export default class BasesGraphPlugin extends Plugin {
         const views = this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW).map((leaf) => leaf.view as BasesGraphView);
         for (const host of [...views, ...this.renderedGraphEmbeds]) {
           void host.refreshAfterBadgeMembership(result).catch((error) => {
-            console.error("[NosyGraph] Failed to refresh graph membership:", error);
+            console.error("[NosyGraph] Failed to refresh graph membership:");
           });
         }
       }
@@ -770,7 +834,7 @@ export default class BasesGraphPlugin extends Plugin {
     if (batch.failed) {
       const detail = batch.failed.error instanceof Error ? batch.failed.error.message : String(batch.failed.error);
       new Notice(`Template stopped after ${batch.succeeded.length} note${batch.succeeded.length === 1 ? "" : "s"}; failed for ${batch.failed.target.path}: ${detail}`);
-      console.error("Templater batch failed:", batch.failed.error);
+      console.error("Templater batch failed:");
       return;
     }
     new Notice(`Applied template to ${batch.succeeded.length} selected note${batch.succeeded.length === 1 ? "" : "s"}.`);
@@ -782,11 +846,19 @@ export default class BasesGraphPlugin extends Plugin {
       action.remove();
     }
     this.markdownGraphSwitchActions.clear();
+    for (const session of this.markdownOptions.values()) session.close();
   }
 
   private async loadPluginSettings() {
     const raw = await this.loadData();
+    // Keep unrecognized top-level settings across queued writes, without exposing them as runtime options.
+    this.storedSettings = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
     const merged = { ...DEFAULT_SETTINGS, ...(raw ?? {}) };
+    this.settings.ganttMode = mapping({ ganttMode: merged.ganttMode }).base;
+    for (const key of ["ganttStartKey", "ganttBarKey", "ganttExactKey", "ganttFreeKey"] as const)
+      this.settings[key] = typeof merged[key] === "string" ? merged[key].toLowerCase() : undefined;
+    this.settings.includeMilestones = merged.includeMilestones;
+    this.settings.defaultGanttSchedules = merged.defaultGanttSchedules;
     const n = Number(merged.defaultNodeDragHoldDurationMs);
     this.settings.defaultNodeDragHoldDurationMs = Number.isFinite(n)
       ? Math.max(0, Math.round(n))
@@ -799,8 +871,8 @@ export default class BasesGraphPlugin extends Plugin {
     this.settings.defaultSourceLimit = Number.isFinite(sourceLimit)
       ? Math.max(1, Math.round(sourceLimit))
       : DEFAULT_SETTINGS.defaultSourceLimit;
-    this.settings.defaultRootNodeProperties = this.normalizeRootNodePropertySettingArray(merged.defaultRootNodeProperties);
-    this.settings.defaultActiveGroups = this.normalizeSettingStringArray(merged.defaultActiveGroups);
+    this.settings.defaultActiveStyleRules = this.normalizeSettingStringArray(merged.defaultActiveStyleRules);
+    this.settings.defaultLenses = normalizeDefaultLenses(merged.defaultLenses);
     this.settings.defaultVisibleLinkTypes = this.normalizeVisibleLinkTypeSettingArray(merged.defaultVisibleLinkTypes);
     this.settings.defaultAutoExpandDroppedLinkTypes = merged.defaultAutoExpandDroppedLinkTypes !== false;
     this.settings.badgeInputAddToMembership = normalizeBadgeMembershipPreference(merged.badgeInputAddToMembership);
@@ -810,6 +882,9 @@ export default class BasesGraphPlugin extends Plugin {
       : DEFAULT_SETTINGS.defaultBadgeFarViewThreshold;
     this.settings.graphNoteTemplatePath = normalizeGraphNoteTemplatePath(merged.graphNoteTemplatePath);
     this.settings.graphTabPanelWidths = readGraphTabPanelWidths(merged.graphTabPanelWidths);
+    this.settings.groupFolder = normalizeFolderPath(merged.groupFolder);
+    this.settings.styleRuleFolder = normalizeFolderPath(merged.styleRuleFolder);
+    this.settings.groupTypeAssignmentKey = String(merged.groupTypeAssignmentKey ?? "").trim() || DEFAULT_SETTINGS.groupTypeAssignmentKey;
     const linkTypeFolder = normalizeFolderPath(merged.linkTypeFolder);
     this.settings.linkTypeFolder = linkTypeFolder || DEFAULT_SETTINGS.linkTypeFolder;
     const rootNodeRingColor = String(merged.rootNodeRingColor ?? "").trim();
@@ -833,8 +908,10 @@ export default class BasesGraphPlugin extends Plugin {
       : DEFAULT_SETTINGS.nearestActiveLinkedNodeMaxVisited;
     const showAllLinkTypeBadgesKey = String(merged.showAllLinkTypeBadgesKey ?? "").trim().toLowerCase();
     this.settings.showAllLinkTypeBadgesKey = showAllLinkTypeBadgesKey || DEFAULT_SETTINGS.showAllLinkTypeBadgesKey;
-    const freezeGraphKey = String(merged.freezeGraphKey ?? "").trim().toLowerCase();
-    this.settings.freezeGraphKey = freezeGraphKey || DEFAULT_SETTINGS.freezeGraphKey;
+    this.settings.freezeGraphKey = loadedFreeze(merged);
+    this.settings.freezeKeyOverride = merged.freezeKeyOverride ? this.settings.freezeGraphKey : undefined;
+    const conflict = mapping(this.settings).problem;
+    if (conflict) new Notice(conflict);
     const subnodeOpacityPercent = Number(merged.subnodeOpacityPercent);
     this.settings.subnodeOpacityPercent = Number.isFinite(subnodeOpacityPercent)
       ? Math.max(0, Math.min(100, Math.round(subnodeOpacityPercent)))
@@ -844,7 +921,24 @@ export default class BasesGraphPlugin extends Plugin {
       ? Math.max(0, Math.min(100, Math.round(iconOpacityPercent)))
       : DEFAULT_SETTINGS.iconOpacityPercent;
     this.settings.graphPropertyKeys = normalizeGraphPropertyKeys(merged.graphPropertyKeys);
-    this.settings.noteTypeIdentifiers = normalizeNoteTypeIdentifiers(merged.noteTypeIdentifiers);
+    const normalizedRootProperties = this.normalizeRootNodePropertySettingArray(raw?.defaultRootNodeProperties);
+    let defaultRootNodeProperties = normalizedRootProperties;
+    if (defaultRootNodeProperties.length === 0 && raw?.rootDefaultsInitialized !== true) {
+      const fallbackProperties = [this.settings.graphPropertyKeys.rootNodes, "rootNodes"];
+      const dedupedFallback: string[] = [];
+      const seenFallback = new Set<string>();
+      for (const property of fallbackProperties) {
+        const key = property.toLowerCase();
+        if (!seenFallback.has(key)) {
+          seenFallback.add(key);
+          dedupedFallback.push(property);
+        }
+      }
+      defaultRootNodeProperties = dedupedFallback;
+    }
+    this.settings.defaultRootNodeProperties = defaultRootNodeProperties;
+    this.settings.rootDefaultsInitialized = true;
+    this.settings.noteTypeIdentifiers = normalizeNoteTypeIdentifiers(raw?.noteTypeIdentifiers, raw == null);
     this.settings.linkTypePropertyKeys = normalizeLinkTypePropertyKeys(merged.linkTypePropertyKeys);
     this.settings.groupPropertyKeys = normalizeGroupPropertyKeys(merged.groupPropertyKeys);
   }
@@ -872,7 +966,12 @@ export default class BasesGraphPlugin extends Plugin {
   private queueSettingsWrite(membership?: boolean): Promise<void> {
     const pending = this.settingsWriteQueue.catch(() => undefined).then(async () => {
       const value = membership ?? this.settings.badgeInputAddToMembership;
-      await this.saveData({ ...this.settings, badgeInputAddToMembership: value });
+      const stored = { ...this.storedSettings, ...this.settings, badgeInputAddToMembership: value };
+      for (const key of ["graphPropertyKeys", "groupPropertyKeys", "noteTypeIdentifiers"] as const) {
+        const previous = this.storedSettings[key];
+        if (previous && typeof previous === "object") Object.assign(stored, { [key]: { ...previous, ...this.settings[key] } });
+      }
+      await this.saveData(stored);
       this.settings.badgeInputAddToMembership = value;
     });
     this.settingsWriteQueue = pending;
@@ -898,21 +997,21 @@ export default class BasesGraphPlugin extends Plugin {
   }
 
   normalizeRootNodePropertySettingArray(raw: unknown): string[] {
-    const values = typeof raw === "string"
-      ? raw.split(/[\s,;]+/)
-      : Array.isArray(raw)
-        ? raw.flatMap((item) => String(item ?? "").split(/[\s,;]+/))
-        : [];
-    const out: string[] = [];
+    const values = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+    const result: string[] = [];
     const seen = new Set<string>();
-    for (const item of values) {
-      const value = String(item ?? "").trim();
-      const normalized = value.toLowerCase();
-      if (!value || seen.has(normalized)) continue;
-      seen.add(normalized);
-      out.push(value);
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      const tokens = value.match(/none-type links|[^\s,;]+/gi) ?? [];
+      for (const token of tokens) {
+        const key = token.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(token);
+        }
+      }
     }
-    return out;
+    return result;
   }
 
   normalizeVisibleLinkTypeSettingArray(raw: unknown): string[] {
@@ -934,13 +1033,27 @@ export default class BasesGraphPlugin extends Plugin {
     return out;
   }
 
+  private configureDefaultLenses(): void {
+    this.defaultLenses.configure(this.settings.defaultLenses, ref => this.extractConfiguredLinkpath(ref),
+      this.settings.noteTypeIdentifiers, this.settings.linkTypePropertyKeys);
+  }
+
+  refreshGanttViews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(GANTT_VIEW)) {
+      if (leaf.view instanceof GanttView) leaf.view.scheduleRefresh();
+    }
+  }
+
   applyGraphCapableNoteDefaultsToOpenViews(): void {
+    this.configureDefaultLenses();
+    this.refreshGanttViews();
+    this.graphTabs.refresh();
     for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
       const view = leaf.view;
       if (view instanceof BasesGraphView) {
         view.setGraphCapableNoteDefaults(
           this.settings.defaultRootNodeProperties,
-          this.settings.defaultActiveGroups,
+          this.settings.defaultActiveStyleRules,
           this.settings.defaultVisibleLinkTypes
         );
       }
@@ -993,7 +1106,14 @@ export default class BasesGraphPlugin extends Plugin {
     }
   }
 
+  refreshGanttShortcuts(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(GANTT_VIEW)) {
+      if (leaf.view instanceof GanttView) leaf.view.refreshShortcuts();
+    }
+  }
+
   applyShowAllLinkTypeBadgesKeyToOpenViews(): void {
+    this.refreshGanttShortcuts();
     const key = this.settings.showAllLinkTypeBadgesKey;
     for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
       const view = leaf.view;
@@ -1004,6 +1124,7 @@ export default class BasesGraphPlugin extends Plugin {
   }
 
   applyFreezeGraphKeyToOpenViews(): void {
+    this.refreshGanttShortcuts();
     const key = this.settings.freezeGraphKey;
     for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
       const view = leaf.view;
@@ -1014,6 +1135,7 @@ export default class BasesGraphPlugin extends Plugin {
   }
 
   applyGraphPropertyKeysToOpenViews(): void {
+    this.refreshGanttViews();
     const keys = this.settings.graphPropertyKeys;
     for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
       const view = leaf.view;
@@ -1024,6 +1146,9 @@ export default class BasesGraphPlugin extends Plugin {
   }
 
   applyNoteTypeIdentifiersToOpenViews(): void {
+    this.refreshMarkdownHeaders();
+    this.refreshGanttViews();
+    this.configureDefaultLenses();
     const identifiers = this.settings.noteTypeIdentifiers;
     for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
       const view = leaf.view;
@@ -1034,6 +1159,8 @@ export default class BasesGraphPlugin extends Plugin {
   }
 
   applyNoteTypePropertyKeysToOpenViews(): void {
+    this.refreshGanttViews();
+    this.configureDefaultLenses();
     const linkTypeKeys = this.settings.linkTypePropertyKeys;
     const groupKeys = this.settings.groupPropertyKeys;
     for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW)) {
@@ -1142,11 +1269,7 @@ export default class BasesGraphPlugin extends Plugin {
       }, false);
       return true;
     } catch (error) {
-      console.error("[BasesGraphPlugin] Failed to open graph view:", {
-        file: file.path,
-        viewType: BASES_GRAPH_VIEW,
-        error
-      });
+      console.error("[BasesGraphPlugin] Failed to open graph view:");
       new Notice("Failed to open NosyGraph view. See console for details.");
       return false;
     }
@@ -1193,7 +1316,7 @@ export default class BasesGraphPlugin extends Plugin {
 
   private isGraphCapableFile(file: TFile): boolean {
     return isObsidianGraphCapable(this.app, file, this.app.metadataCache.getFileCache(file)?.frontmatter ?? {},
-      this.settings.graphPropertyKeys, this.settings.defaultRootNodeProperties, this.settings.noteTypeIdentifiers.graph);
+      this.settings.graphPropertyKeys, this.settings.defaultRootNodeProperties, this.settings.noteTypeIdentifiers.graph, this.defaultLenses);
   }
 
   private async openGraphTabNodeInMarkdown(graphLeaf: WorkspaceLeaf, pathRaw: string): Promise<void> {
@@ -1246,15 +1369,19 @@ export default class BasesGraphPlugin extends Plugin {
   private async createNewGraphNoteFromTemplate(): Promise<void> {
     const folderPath = this.resolvePreferredNewNoteFolderPath();
     const filePath = this.buildUniqueNotePath(folderPath, "Graph Note");
+    const reserved = Object.entries(this.settings.graphPropertyKeys ?? {}).filter(([k]) => k !== "graphMarker").map(([, v]) => v);
+    if (!validIdentifier(this.settings.noteTypeIdentifiers.graph, this.app, reserved)) {
+      new Notice("Resolve the Graph identifier conflict in Note identifiers.");
+      return;
+    }
     if (this.settings.graphNoteTemplatePath) {
       await this.createGraphNoteWithCustomTemplate(folderPath, filePath);
       return;
     }
     const content = [
       "---",
-      `${this.settings.noteTypeIdentifiers.graph.property}: ${this.formatIdentifierFrontmatterValue(this.settings.noteTypeIdentifiers.graph)}`,
-      `${this.settings.graphPropertyKeys.rootNodes}: []`,
-      `${this.settings.graphPropertyKeys.activeLinkTypes}: []`,
+      identifierYaml(this.settings.noteTypeIdentifiers.graph, this.app),
+      ...(this.settings.defaultRootNodeProperties?.some(name => name.toLowerCase() === this.settings.graphPropertyKeys.rootNodes.toLowerCase()) ? [this.settings.graphPropertyKeys.rootNodes + ": []"] : []),
       `${this.settings.graphPropertyKeys.visibleLinkTypeLineStyle}: dashed`,
       `${this.settings.graphPropertyKeys.discoveredLinkLineStyle}: normal`,
       `${this.settings.graphPropertyKeys.autoExpandDroppedLinkTypes}: ${this.settings.defaultAutoExpandDroppedLinkTypes ? "true" : "false"}`,
@@ -1277,7 +1404,7 @@ export default class BasesGraphPlugin extends Plugin {
       if (await this.openFileInGraphView(file, leaf)) new Notice(`Created graph note: ${file.basename}`);
       else new Notice(`Graph note created but could not be opened: ${file.path}`);
     } catch (error) {
-      console.error("[BasesGraphPlugin] Failed to create graph note:", error);
+      console.error("[BasesGraphPlugin] Failed to create graph note:");
       new Notice("Failed to create graph note.");
     }
   }
@@ -1315,16 +1442,26 @@ export default class BasesGraphPlugin extends Plugin {
       let conflict = false;
       await this.app.vault.process(file, (content) => {
         const match = /^---\r?\n([\s\S]*?)^---(?:\r?\n|$)/m.exec(content);
+        if (match && match.index !== 0) throw new Error("Frontmatter must start at the beginning of the template.");
         if (!match && /^---(?:\r?\n|$)/.test(content)) throw new Error("Unclosed frontmatter in rendered template.");
         const parsed: unknown = match && match[1].trim() ? parseYaml(match[1]) : {};
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid frontmatter in rendered template.");
         const fm = parsed as Record<string, unknown>;
         const key = Object.keys(fm).find((name) => name.trim().toLowerCase() === identifier.property.trim().toLowerCase());
         if (key !== undefined) {
-          conflict = !frontmatterMatchesIdentifier(fm, identifier);
+          if (frontmatterMatchesIdentifier(fm, identifier, this.app, file?.path)) return content;
+          const addition = identifierFrontmatterValue(identifier, this.app);
+          const previous = fm[key];
+          const entries = Array.isArray(previous) ? previous : previous == null ? [] : [previous];
+          if (match && Array.isArray(addition) && entries.every(item => typeof item === "string")
+            && Object.keys(fm).filter(k => k.toLowerCase() === key.toLowerCase()).length === 1) {
+            fm[key] = [...entries, ...addition];
+            return "---\n" + stringifyYaml(fm).trimEnd() + "\n---\n" + content.slice(match[0].length);
+          }
+          conflict = true;
           return content;
         }
-        const property = `${identifier.property}: ${this.formatIdentifierFrontmatterValue(identifier)}\n`;
+        const property = identifierYaml(identifier, this.app) + "\n";
         if (match) {
           const firstLine = content.indexOf("\n") + 1;
           return content.slice(0, firstLine) + property + content.slice(firstLine);
@@ -1340,7 +1477,7 @@ export default class BasesGraphPlugin extends Plugin {
       if (await this.openFileInGraphView(file, leaf)) new Notice(`Created graph note: ${file.basename}`);
       else new Notice(`Graph note created but could not be opened: ${file.path}`);
     } catch (error) {
-      console.error("[BasesGraphPlugin] Failed to create graph note from template:", error);
+      console.error("[BasesGraphPlugin] Failed to create graph note from template:");
       new Notice(file ? `Graph note created at ${file.path}, but could not be processed or opened. See console.` : "Templater failed to create the graph note. See console.");
     }
   }
@@ -1391,12 +1528,9 @@ export default class BasesGraphPlugin extends Plugin {
     try {
       const content = await this.app.vault.cachedRead(file);
       if (/```o3graph[\s\S]*?```/im.test(content)) return true;
-      return this.isGraphCapableFrontmatter(this.parseFrontmatterFromContent(content));
+      return this.isGraphCapableFrontmatter(this.parseFrontmatterFromContent(content), file);
     } catch (error) {
-      console.warn("[BasesGraphPlugin] Failed to inspect graph note:", {
-        file: file.path,
-        error
-      });
+      console.warn("[BasesGraphPlugin] Failed to inspect graph note:");
       return false;
     }
   }
@@ -1414,22 +1548,74 @@ export default class BasesGraphPlugin extends Plugin {
     }
   }
 
-  private formatIdentifierFrontmatterValue(identifier: NoteTypeIdentifier): string {
-    const value = identifierFrontmatterValue(identifier);
-    if (typeof value === "boolean") return value ? "true" : "false";
-    return JSON.stringify(String(value ?? ""));
+  private refreshMarkdownHeaders() {
+    const leaves = new Set(this.app.workspace.getLeavesOfType("markdown"));
+    for (const [leaf, actions] of this.markdownGraphSwitchActions) {
+      if (leaves.has(leaf)) continue;
+      actions.remove();
+      this.markdownGraphSwitchActions.delete(leaf);
+    }
+    for (const [leaf, session] of this.markdownOptions) {
+      if (!leaves.has(leaf)) session.close();
+    }
+    for (const leaf of leaves) this.syncMarkdownGraphSwitchAction(leaf);
+  }
+
+  private markdownProject(leaf: WorkspaceLeaf, file: TFile): boolean {
+    return leaf.view.getViewType() === "markdown" && !this.isGraphTabLeaf(leaf)
+      && this.readLeafViewFile(leaf) === file && file.extension === "md"
+      && this.app.vault.getAbstractFileByPath(file.path) === file
+      && frontmatterMatchesIdentifier(this.app.metadataCache.getFileCache(file)?.frontmatter,
+        this.settings.noteTypeIdentifiers.graph, this.app, file.path);
+  }
+
+  private projectOptions(leaf: WorkspaceLeaf | null, checking: boolean): boolean {
+    if (!leaf) return false;
+    const view = leaf.view;
+    if (view instanceof BasesGraphView || view instanceof GanttView) return view.projectOptions(checking);
+    const file = this.readLeafViewFile(leaf);
+    if (!(file instanceof TFile) || !this.markdownProject(leaf, file)) return false;
+    const previous = this.markdownOptions.get(leaf);
+    if (checking || previous?.current()) return true;
+    previous?.close();
+    const path = file.path;
+    let dialog: LinkTypesModal | undefined;
+    const current = (): boolean => this.markdownOptions.get(leaf) === session && leaf.view === view
+      && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
+      && this.app.workspace.getLeavesOfType("markdown").includes(leaf) && this.markdownProject(leaf, file);
+    const release = () => {
+      if (this.markdownOptions.get(leaf) === session) this.markdownOptions.delete(leaf);
+    };
+    const session = { current, close: () => { release(); dialog?.close(); } };
+    this.markdownOptions.set(leaf, session);
+    const settings = this.settings;
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+    void resolveProjectMembership(this.app, file, fm, settings.graphPropertyKeys,
+      settings.defaultRootNodeProperties, undefined, undefined, this.defaultLenses, settings.noteTypeIdentifiers.graph)
+      .then(({ files }) => {
+        if (!current()) return release();
+        dialog = new LinkTypesModal(this.app, file, () => this.settings, () => files, current, release);
+        dialog.open();
+      }).catch((error: unknown) => {
+        if (current()) new Notice("Could not open project options. " + String(error));
+        release();
+      });
+    return true;
   }
 
   private syncMarkdownGraphSwitchAction(leaf: WorkspaceLeaf | null): void {
     if (!leaf) return;
 
+    const session = this.markdownOptions.get(leaf);
+    if (session && !session.current()) session.close();
     const previous = this.markdownGraphSwitchActions.get(leaf);
+    if (previous?.matches()) return;
     if (previous) {
       previous.remove();
       this.markdownGraphSwitchActions.delete(leaf);
     }
 
-    if (leaf.view.getViewType() !== "markdown") return;
+    if (leaf.view.getViewType() !== "markdown" || this.isGraphTabLeaf(leaf)) return;
 
     const file = this.resolveLeafFile(leaf);
     if (!(file instanceof TFile)) return;
@@ -1441,11 +1627,9 @@ export default class BasesGraphPlugin extends Plugin {
     if (typeof view.addAction !== "function") return;
 
     const openGraphAction = async (targetLeaf: WorkspaceLeaf): Promise<void> => {
-      if (!await this.isGraphFile(file)) {
-        new Notice("This note is not recognized as a NosyGraph-capable note.");
-        return;
+      if (await this.isGraphFile(file) && leaf.view === view && this.resolveLeafFile(leaf) === file) {
+        await this.openFileInGraphView(file, targetLeaf);
       }
-      await this.openFileInGraphView(file, targetLeaf);
     };
     let suppressPrimaryGraphActionUntil = 0;
     const suppressPrimaryGraphAction = (): void => {
@@ -1476,18 +1660,35 @@ export default class BasesGraphPlugin extends Plugin {
       event.preventDefault();
       event.stopImmediatePropagation();
     });
-    this.markdownGraphSwitchActions.set(leaf, actionEl);
+    const gantt = view.addAction("chart-gantt", "Open as Gantt", () => {
+      if (leaf.view === view && this.resolveLeafFile(leaf) === file && !this.isGraphTabLeaf(leaf)) {
+        void leaf.setViewState({ type: GANTT_VIEW, state: { file: file.path }, active: true }, false);
+      }
+    });
+    const path = file.path;
+    const options = this.markdownProject(leaf, file)
+      ? view.addAction("sliders-horizontal", "Project options…", () => {
+        if (this.markdownGraphSwitchActions.get(leaf) === actions && leaf.view === view
+          && file.path === path && this.readLeafViewFile(leaf) === file) this.projectOptions(leaf, false);
+      }) : undefined;
+    const actions = {
+      matches: () => leaf.view === view && leaf.view.getViewType() === "markdown" && !this.isGraphTabLeaf(leaf)
+        && this.readLeafViewFile(leaf) === file && file.path === path && file.extension === "md"
+        && Boolean(options) === this.markdownProject(leaf, file),
+      remove: () => { actionEl.remove(); gantt.remove(); options?.remove(); }
+    };
+    this.markdownGraphSwitchActions.set(leaf, actions);
 
     void this.isGraphFile(file).then((recognized) => {
       if (recognized) return;
-      if (this.markdownGraphSwitchActions.get(leaf) !== actionEl) return;
-      actionEl.remove();
+      if (this.markdownGraphSwitchActions.get(leaf) !== actions) return;
+      actions.remove();
       this.markdownGraphSwitchActions.delete(leaf);
     });
   }
 
-  private isGraphCapableFrontmatter(frontmatter: Record<string, unknown>): boolean {
-    return frontmatterMatchesIdentifier(frontmatter, this.settings.noteTypeIdentifiers.graph)
+  private isGraphCapableFrontmatter(frontmatter: Record<string, unknown>, file: TFile): boolean {
+    return frontmatterMatchesIdentifier(frontmatter, this.settings.noteTypeIdentifiers.graph, this.app, file.path)
       || hasFrontmatterProperty(frontmatter, this.settings.graphPropertyKeys, "rootNodeProperties");
   }
 
@@ -1533,14 +1734,22 @@ export default class BasesGraphPlugin extends Plugin {
       || normalizeFolderPath(file.path).startsWith(`${configuredFolder}/`);
     const isLinkType = inConfiguredFolder || frontmatterMatchesIdentifier(
       cache?.frontmatter,
-      this.settings.noteTypeIdentifiers.linkType
+      this.settings.noteTypeIdentifiers.linkType, this.app, file.path
     );
-    if (!isLinkType) return;
+    const lensReference = this.defaultLenses.referencesFile(oldPath);
+    if (!isLinkType && !lensReference) {
+      if (this.settings.defaultLenses.length && file.extension === "md") this.applyGraphCapableNoteDefaultsToOpenViews();
+      return;
+    }
 
     const oldNormalized = String(oldPath ?? "").trim().replace(/\\/g, "/").replace(/\.md$/i, "");
     const oldBasename = oldNormalized.split("/").pop()?.toLowerCase() ?? "";
     const replacement = this.app.fileManager.generateMarkdownLink(file, "");
     let changed = false;
+    if (lensReference) {
+      this.settings.defaultLenses = this.defaultLenses.renamed(this.settings.defaultLenses, oldPath, replacement);
+      changed = true;
+    }
     const nextVisible = this.settings.defaultVisibleLinkTypes.map((value) => {
       const raw = String(value ?? "").trim();
       const linkpath = this.extractConfiguredLinkpath(raw).toLowerCase();
@@ -1554,8 +1763,9 @@ export default class BasesGraphPlugin extends Plugin {
       changed = true;
       return replacement;
     });
+    if (changed) this.settings.defaultVisibleLinkTypes = nextVisible;
+    if (this.settings.defaultLenses.length) this.applyGraphCapableNoteDefaultsToOpenViews();
     if (!changed) return;
-    this.settings.defaultVisibleLinkTypes = nextVisible;
     await this.savePluginSettings();
   }
 
@@ -1611,7 +1821,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
       const engine = this.engine;
       if (!engine || isGraphNodeCutHolder(this.appRef, file.path)) return;
       const frontmatter = this.readFrontmatter(file);
-      const isLinkType = frontmatterMatchesIdentifier(frontmatter, this.settings.noteTypeIdentifiers.linkType);
+      const isLinkType = frontmatterMatchesIdentifier(frontmatter, this.settings.noteTypeIdentifiers.linkType, this.appRef, file.path);
       if (isLinkType || this.knownEdgeDefinitionsForRender.some(({ definitionId }) => definitionId === file.path)) {
         if (isLinkType && engine.refreshLinkTypeBadgeIcon(new O3LinkType(file, frontmatter, this.settings.linkTypePropertyKeys))) return;
         this.refreshEmbedLinkTypeConfiguration(engine);
@@ -1663,7 +1873,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const engine = this.engine;
     if (!engine || !destination) return;
     if (destination.lensDefinitionId) {
-      engine.refreshAfterEnclosingLensMembership(destination);
+      engine.refreshAfterEnclosingLensMembership(destination, result.changedFilePaths);
       return;
     }
     for (const path of result.changedFilePaths) {
@@ -1797,6 +2007,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
       initialRootNodeRingColor: this.settings.rootNodeRingColor,
       initialActiveNodeRingColor: this.settings.activeNodeRingColor,
       initialShowAllLinkTypeBadgesKey: this.settings.showAllLinkTypeBadgesKey,
+      initialFreezeGraphKey: this.settings.freezeGraphKey,
       initialSubnodeOpacityPercent: this.settings.subnodeOpacityPercent,
       initialIconOpacityPercent: this.settings.iconOpacityPercent,
       graphPropertyKeys: this.settings.graphPropertyKeys,
@@ -1820,6 +2031,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
       onNodeOpen: (request) => {
         return new ObsidianGraphNodeOpenHandler(this.appRef).openNode(request);
       },
+      onEmbeddedRootRemoveRequested: payload => this.removeEmbeddedRootNode(payload.ownerGraphPath, payload.sourcePath),
       onAddRootNodeRequested: (context) => {
         return this.requestRootNodeInput(context?.ownerPath ?? null);
       },
@@ -1847,6 +2059,16 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
       }
     });
     this.engine = engine;
+    host.addEventListener("dragover", event => {
+      if (event.defaultPrevented || engine !== this.engine) return;
+      const drop = new GraphRootDrop(this.appRef, this.graphFile);
+      if (!drop.canAcceptGraphDrop(event.dataTransfer)) return;
+      event.preventDefault();
+    });
+    host.addEventListener("drop", event => {
+      if (event.defaultPrevented || engine !== this.engine) return;
+      void this.dropRoots(event);
+    });
     engine.init();
     const publishSelection = this.graphTabs.embedPublisher(this.graphTabSurface, this.containerEl);
     const publish = (interacted = false) => publishSelection(this.graphFile.path, engine.readGraphTabSelection(), interacted);
@@ -1878,12 +2100,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
 
   private updateEmbedGraph(engine: GraphEngine, fm: Record<string, unknown>, persisted: Record<string, unknown>): void {
     const rootsFromFrontmatter = this.resolveRootNodeFilesFromGraphFrontmatter(fm);
-    const authoritative = resolveEffectiveRootProperties(fm, this.settings.graphPropertyKeys, this.settings.defaultRootNodeProperties).authoritative;
-    const roots = authoritative || rootsFromFrontmatter.length > 0
-      ? rootsFromFrontmatter
-      : this.resolveFilesFromGraphValue(persisted.rootNodes);
-    const graphFiles = (authoritative || roots.length > 0 ? roots : [this.graphFile])
-      .slice(0, Math.max(1, Math.round(this.settings.defaultSourceLimit)));
+    const graphFiles = rootsFromFrontmatter.slice(0, Math.max(1, Math.round(this.settings.defaultSourceLimit)));
 
     const activeLinkTypes = this.resolveActiveLinkTypesFromFrontmatter(fm);
     const overlayLinkTypes = this.resolveActiveLinkTypesFromFrontmatter(fm, "activeOverlayLinkTypes");
@@ -1956,7 +2173,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const out: O3LinkType[] = [];
     for (const file of files) {
       const fm = this.readFrontmatter(file);
-      if (!frontmatterMatchesIdentifier(fm, this.settings.noteTypeIdentifiers.linkType)) continue;
+      if (!frontmatterMatchesIdentifier(fm, this.settings.noteTypeIdentifiers.linkType, this.appRef, file.path)) continue;
       out.push(new O3LinkType(file, fm, this.settings.linkTypePropertyKeys));
     }
     return out;
@@ -1977,7 +2194,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
       if (!(file instanceof TFile)) return undefined;
       if (!byPath.has(file.path)) {
         const fm = this.readFrontmatter(file);
-        if (frontmatterMatchesIdentifier(fm, this.settings.noteTypeIdentifiers.linkType)) {
+        if (frontmatterMatchesIdentifier(fm, this.settings.noteTypeIdentifiers.linkType, this.appRef, file.path)) {
           byPath.set(file.path, new O3LinkType(file, fm, this.settings.linkTypePropertyKeys));
         }
       }
@@ -1996,7 +2213,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const out: O3LinkType[] = [];
     for (const file of files) {
       const fm = this.readFrontmatter(file);
-      if (!frontmatterMatchesIdentifier(fm, this.settings.noteTypeIdentifiers.linkType)) continue;
+      if (!frontmatterMatchesIdentifier(fm, this.settings.noteTypeIdentifiers.linkType, this.appRef, file.path)) continue;
       out.push(new O3LinkType(file, fm, this.settings.linkTypePropertyKeys));
     }
     return out;
@@ -2012,7 +2229,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const files: TFile[] = [];
     const seen = new Set<string>();
     for (const link of links) {
-      const linkText = String((link as Record<string, unknown>).link ?? "").trim();
+      const linkText = String(link.link ?? "").trim();
       if (!linkText) continue;
       const file = this.appRef.metadataCache.getFirstLinkpathDest(linkText, sourceFile.path);
       if (!(file instanceof TFile) || seen.has(file.path)) continue;
@@ -2028,7 +2245,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const file = this.appRef.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) return false;
     const frontmatter = this.readFrontmatter(file);
-    if (frontmatterMatchesIdentifier(frontmatter, this.settings.noteTypeIdentifiers.graph)) return true;
+    if (frontmatterMatchesIdentifier(frontmatter, this.settings.noteTypeIdentifiers.graph, this.appRef, file.path)) return true;
     if (resolveEffectiveRootProperties(frontmatter, this.settings.graphPropertyKeys, this.settings.defaultRootNodeProperties).authoritative) return true;
 
     const hasConfiguredProperties = hasFrontmatterProperty(frontmatter, this.settings.graphPropertyKeys, "rootNodeProperties");
@@ -2081,19 +2298,17 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const { selectors: visibleLinkTypes, definitions: visibleLinkTypeDefinitions } =
       this.resolveVisibleLinkTypeConfiguration(frontmatter, activeLinkTypes, file.path);
     let snapshots = state.toRuntimeNodeSnapshots();
-    if (membershipFrontmatter || snapshots.length === 0) {
-      const roots = this.resolveRootNodeFilesForFile(file, frontmatter);
-      const configured = roots.map((root, index) => ({
-        nodeId: root.path,
-        path: root.path,
-        x: (index % 4) * 100,
-        y: Math.floor(index / 4) * 100,
-        pinned: false,
-        origin: { kind: "root" as const },
-        badges: {}
-      }));
-      snapshots = reconcileRootSnapshots(snapshots, configured);
-    }
+    const roots = this.resolveRootNodeFilesForFile(file, frontmatter);
+    const configured = roots.map((root, index) => ({
+      nodeId: root.path,
+      path: root.path,
+      x: (index % 4) * 100,
+      y: Math.floor(index / 4) * 100,
+      pinned: false,
+      origin: { kind: "root" as const },
+      badges: {}
+    }));
+    snapshots = reconcileRootSnapshots(snapshots, configured);
     return {
       graphPath,
       color: String(colorRaw ?? "").trim() || "#6e96dc",
@@ -2135,29 +2350,70 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     if (!(ownerFile instanceof TFile)) return;
     const file = await new ObsidianGraphRootInputHandler(this.appRef).requestRootFile(ownerFile.path);
     if (!(file instanceof TFile)) return;
-    const propertyNames = this.getRootNodePropertyNamesForFile(ownerFile);
-    const result = await new ObsidianGraphRootPropertyMutationHandler(this.appRef).addFiles({
-      ownerPath: ownerFile.path,
-      files: [file],
-      propertyNames
-    });
-    if (result.added > 0) {
-      await this.mountAsync();
-    } else if (propertyNames.length === 0) {
-      new Notice("No root node property configured for this graph view.");
+    await this.addEmbedFiles(ownerFile, [file]);
+  }
+
+  private async readRootFrontmatter(owner: TFile): Promise<Record<string, unknown>> {
+    const text = await this.appRef.vault.read(owner);
+    const normalized = text.replace(/\r\n/g, "\n");
+    if (!normalized.startsWith("---\n")) return {};
+    const match = normalized.match(/^---\n([\s\S]*?)^---(?:\n|$)/m);
+    if (!match) {
+      if (/^---\n/.test(normalized)) throw new Error("Unclosed YAML frontmatter in " + owner.path);
+      return {};
+    }
+    const parsed = parseYaml(match[1]);
+    if (parsed === null || parsed === undefined) return {};
+    if (typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Frontmatter in " + owner.path + " is not an object");
+    return parsed as Record<string, unknown>;
+  }
+
+  private async removeEmbeddedRootNode(graphPathRaw: string, sourcePathRaw: string): Promise<void> {
+    const owner = this.appRef.vault.getAbstractFileByPath(graphPathRaw);
+    if (!(owner instanceof TFile)) return;
+    const target = this.appRef.vault.getAbstractFileByPath(sourcePathRaw);
+    if (!(target instanceof TFile)) return;
+    const engine = this.engine;
+    if (!engine) return;
+    const changed = await new ObsidianGraphRootPropertyMutationHandler(this.appRef).removeRoot(owner, target, () => this.readRootFrontmatter(owner), fm => writableRootProperties(fm, this.settings.graphPropertyKeys, this.settings.defaultRootNodeProperties), () => engine === this.engine);
+    if (changed && engine === this.engine) {
+      const fm = await this.readRootFrontmatter(owner);
+      if (engine === this.engine) await this.refreshRootMembership(engine, owner, fm, true);
     }
   }
 
-  private getRootNodePropertyNamesForFile(file: TFile): string[] {
-    const frontmatter = this.appRef.metadataCache.getFileCache(file)?.frontmatter ?? {};
-    if (hasFrontmatterProperty(frontmatter, this.settings.graphPropertyKeys, "rootNodeProperties")) {
-      return this.collectRootNodePropertyNames(
-        readFrontmatterPropertyByKey(frontmatter, this.settings.graphPropertyKeys, "rootNodeProperties")
-      );
+  private async addEmbedFiles(owner: TFile, files: TFile[]): Promise<void> {
+    const engine = this.engine;
+    if (!engine) return;
+    const read = () => this.readRootFrontmatter(owner);
+    const count = await new ObsidianGraphRootPropertyMutationHandler(this.appRef).addTopLevel(
+      owner,
+      files,
+      read,
+      fm => writableRootProperties(fm, this.settings.graphPropertyKeys, this.settings.defaultRootNodeProperties),
+      file => "[[" + file.path.replace(/\.md$/, "") + "]]",
+      () => offerRootConfiguration(this.appRef, owner, this.settings.graphPropertyKeys.rootNodeProperties),
+      () => engine === this.engine
+    );
+    if (count > 0) {
+      const fm = await this.readRootFrontmatter(owner);
+      if (engine === this.engine && this.appRef.vault.getAbstractFileByPath(owner.path) === owner) {
+        await this.refreshRootMembership(engine, owner, fm);
+      }
     }
-    return this.settings.defaultRootNodeProperties
-      .map((property) => String(property ?? "").trim())
-      .filter(Boolean);
+  }
+
+  private async dropRoots(event: DragEvent): Promise<void> {
+    if (!this.engine) return;
+    const path = this.engine.getEmbeddedGraphPathAtClientPosition(event.clientX, event.clientY) || this.graphFile.path;
+    const abstract = this.appRef.vault.getAbstractFileByPath(path);
+    if (!(abstract instanceof TFile)) return;
+    const owner = abstract;
+    const files = new GraphRootDrop(this.appRef, owner).resolveDroppedRootFiles(event.dataTransfer);
+    if (!files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    await this.addEmbedFiles(owner, files);
   }
 
   private collectRootNodePropertyNames(raw: unknown): string[] {
@@ -2462,11 +2718,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     const existingNodeCount = Object.keys(this.graphStateModel?.state.nodes ?? {}).length;
     if (snapshots.length === 0) {
       if (existingNodeCount > 0 || this.graphFilesForRender.length > 0) {
-        console.warn("[GraphEmbed] Skipped empty graph-state write to protect graph note data.", {
-          graphFile: this.graphFile.path,
-          existingNodeCount,
-          configuredGraphFiles: this.graphFilesForRender.length
-        });
+        console.warn("[GraphEmbed] Skipped empty graph-state write to protect graph note data.");
         return false;
       }
       return true;
@@ -2485,11 +2737,7 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
     );
     const missing = Array.from(requiredPaths).filter((path) => !snapshotPaths.has(path));
     if (missing.length === 0) return true;
-    console.warn("[GraphEmbed] Skipped graph-state write because runtime snapshots are missing configured graph files.", {
-      graphFile: this.graphFile.path,
-      missing,
-      snapshotCount: snapshots.length
-    });
+    console.warn("[GraphEmbed] Skipped graph-state write because runtime snapshots are missing configured graph files.");
     return false;
   }
 
@@ -2543,13 +2791,13 @@ class O3GraphEmbedRenderChild extends MarkdownRenderChild {
   }
 }
 
-class BasesGraphSettingTab extends PluginSettingTab {
+export class BasesGraphSettingTab extends PluginSettingTab {
   private unsubscribeMembershipPreference?: () => void;
   constructor(app: App, private plugin: BasesGraphPlugin) {
     super(app, plugin);
   }
 
-  getSettingDefinitions(): unknown[] {
+  getSettingDefinitions(): SettingDefinitionItem[] {
     return [];
   }
 
@@ -2564,13 +2812,14 @@ class BasesGraphSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass("nosygraph-settings");
     containerEl.createEl("p", {
-      text: "Set up your graph defaults, appearance, and controls. Changes save automatically.",
+      text: "These settings apply across this vault. Use Project options for one project’s active LinkTypes, Groups, Style Rules and Schedules. Changes save automatically except note identifiers, which require Preview and Apply.",
       cls: "setting-item-description nosygraph-settings-intro"
     });
 
-    const templateEl = this.addSettingsSection(containerEl, "Graph note template", "An empty selection uses the built-in graph note. A selected template requires Templater.");
-    const templateSetting = new Setting(templateEl)
-      .setName("Template file")
+    const defaultsEl = this.addSettingsSection(containerEl, "General and defaults",
+      "Projects inherit defaults until they provide their own values. Clear the template to use the built-in graph note. Custom templates require Templater.");
+    const templateSetting = new Setting(defaultsEl)
+      .setName("Graph note template")
       .setDesc(this.plugin.settings.graphNoteTemplatePath || "No template selected")
       .addButton((button) => button.setButtonText("Choose Markdown file").onClick(async () => {
         const file = await new ObsidianTemplaterAdapter(this.app).chooseVaultTemplate();
@@ -2585,7 +2834,6 @@ class BasesGraphSettingTab extends PluginSettingTab {
         templateSetting.setDesc(this.plugin.settings.graphNoteTemplatePath || "No template selected");
       }));
 
-    const defaultsEl = this.addSettingsSection(containerEl, "Graph defaults", "Starting values for notes that do not define their own graph settings. Your notes are not changed.");
     new Setting(defaultsEl)
       .setName("LinkType folder")
       .setDesc("Vault folder containing your LinkType definition notes.")
@@ -2602,6 +2850,13 @@ class BasesGraphSettingTab extends PluginSettingTab {
           });
       });
 
+    for (const key of ["groupFolder", "styleRuleFolder"] as const) new Setting(defaultsEl).setName(key === "groupFolder" ? "Group folder" : "Style Rule folder")
+      .setDesc("Default destination for new definitions. Leave blank for the vault root. Existing definitions are available vault-wide.")
+      .addText(text => text.setValue(this.plugin.settings[key]).onChange(async value => {
+        this.plugin.settings[key] = normalizeFolderPath(value);
+        await this.plugin.savePluginSettings();
+      }));
+
     this.addDefaultStringListSetting(
       defaultsEl,
       "Root node properties",
@@ -2610,14 +2865,20 @@ class BasesGraphSettingTab extends PluginSettingTab {
     );
     this.addDefaultStringListSetting(
       defaultsEl,
-      "Active groups",
-      "Group note links or paths used when a note does not define activeGroups.",
-      "defaultActiveGroups"
+      "Default Style Rules",
+      "Ordered Style Rule links for projects without an explicit selection. An empty project list disables inheritance.",
+      "defaultActiveStyleRules"
     );
     this.addDefaultStringListSetting(
       defaultsEl,
-      "Visible LinkTypes",
-      "LinkType links, paths, keys, or properties used when a note does not define visibleLinkTypes. These links connect notes already visible in the graph.",
+      "Default Lenses",
+      "One Lens note link or path per line. Adds direct members to ordinary notes with inherited roots. Select project LinkTypes in Project options.",
+      "defaultLenses"
+    );
+    this.addDefaultStringListSetting(
+      defaultsEl,
+      "Default LinkTypes (legacy Visible list)",
+      "Enter LinkType links, paths, keys or properties for standalone Graph views. Projects use only their Active LinkTypes and legacy Visible or Overlay lists.",
       "defaultVisibleLinkTypes"
     );
     new Setting(defaultsEl)
@@ -2627,7 +2888,7 @@ class BasesGraphSettingTab extends PluginSettingTab {
         const preference = this.plugin.badgeMembershipPreference;
         toggle.setValue(preference.get().value).onChange((value) => {
           void preference.set(value).catch((error) => {
-            console.error("[NosyGraph] Failed to save the membership preference:", error);
+            console.error("[NosyGraph] Failed to save the membership preference:");
             new Notice("Could not save the graph membership preference.");
           });
         });
@@ -2648,7 +2909,37 @@ class BasesGraphSettingTab extends PluginSettingTab {
           });
       });
 
-    const appearanceEl = this.addSettingsSection(containerEl, "Appearance", "Colors and visibility across your graphs.");
+    const identifiersEl = this.addAdvancedSettingsSection(defaultsEl, "Note identifiers",
+      "Edit one YAML property per note type. Preview counts cached Markdown notes. Apply changes recognition and future creation without editing notes.");
+    this.addNoteTypeIdentifierSetting(identifiersEl, "Graph notes", "Notes that should open as NosyGraph graph notes.", "graph");
+    this.addNoteTypeIdentifierSetting(identifiersEl, "LinkType notes", "Notes that define graph link types.", "linkType");
+    this.addNoteTypeIdentifierSetting(identifiersEl, "Schedule notes", "Reusable Gantt date pairs.", "schedule");
+    this.addNoteTypeIdentifierSetting(identifiersEl, "Group notes", "Linked Gantt grouping levels.", "group");
+    this.addNoteTypeIdentifierSetting(identifiersEl, "Style Rule notes", "Graph node conditions.", "styleRule");
+
+
+    const interactionEl = this.addSettingsSection(containerEl, "Interaction and shortcuts", "Mouse and keyboard settings for Graph and Gantt.");
+    new Setting(interactionEl)
+      .setName("Drag hold duration (ms)").setClass("nosygraph-settings-number")
+      .setDesc("How long to hold a node before drag lock engages. Use 0 for no delay.")
+      .addText((text) => {
+        text
+          .setPlaceholder("180")
+          .setValue(String(this.plugin.settings.defaultNodeDragHoldDurationMs))
+          .onChange(async (value) => {
+            const parsed = Number(value);
+            this.plugin.settings.defaultNodeDragHoldDurationMs = Number.isFinite(parsed)
+              ? Math.max(0, Math.round(parsed))
+              : DEFAULT_SETTINGS.defaultNodeDragHoldDurationMs;
+            await this.plugin.savePluginSettings();
+          });
+      });
+
+    this.addShortcuts(interactionEl);
+
+    const graphEl = this.addSettingsSection(containerEl, "Graph",
+      "Set node appearance and navigation here. Edit matching rules and styles in Style Rule notes and shared connection styles in LinkType definitions.");
+    const appearanceEl = this.addAdvancedSettingsSection(graphEl, "Appearance", "Colors and visibility across graphs.");
     new Setting(appearanceEl)
       .setName("Root node ring color")
       .setDesc("Color of the circle around root nodes in graph view.")
@@ -2693,7 +2984,7 @@ class BasesGraphSettingTab extends PluginSettingTab {
 
     new Setting(appearanceEl)
       .setName("Icon opacity")
-      .setDesc("Opacity for graph node icons. The node's group-colored backing disc remains opaque.")
+      .setDesc("Opacity for graph node icons. The node's rule-colored backing disc remains opaque.")
       .addSlider((slider) => {
         slider
           .setLimits(0, 100, 1)
@@ -2719,7 +3010,7 @@ class BasesGraphSettingTab extends PluginSettingTab {
           });
       });
 
-    const navigationEl = this.addSettingsSection(containerEl, "Linked-note indicator", "When the active note is outside the graph, highlight the closest visible note connected to it.");
+    const navigationEl = this.addAdvancedSettingsSection(graphEl, "Linked-note indicator", "When the active note is outside the graph, highlight the closest visible note connected to it.");
     new Setting(navigationEl)
       .setName("Show linked-note indicator")
       .setDesc("Mark the nearest visible note linked to the active note.")
@@ -2795,73 +3086,40 @@ class BasesGraphSettingTab extends PluginSettingTab {
           });
       });
 
-    const interactionEl = this.addSettingsSection(containerEl, "Interaction", "Mouse behavior and keys used while a graph has focus.");
-    new Setting(interactionEl)
-      .setName("Drag hold duration (ms)").setClass("nosygraph-settings-number")
-      .setDesc("How long to hold a node before drag lock engages. Use 0 for no delay.")
-      .addText((text) => {
-        text
-          .setPlaceholder("180")
-          .setValue(String(this.plugin.settings.defaultNodeDragHoldDurationMs))
-          .onChange(async (value) => {
-            const parsed = Number(value);
-            this.plugin.settings.defaultNodeDragHoldDurationMs = Number.isFinite(parsed)
-              ? Math.max(0, Math.round(parsed))
-              : DEFAULT_SETTINGS.defaultNodeDragHoldDurationMs;
-            await this.plugin.savePluginSettings();
-          });
-      });
+    const ganttEl = this.addSettingsSection(containerEl, "Gantt",
+      "Use Project options to choose and order Schedules. Edit date properties in the shared Schedule definition and dependency roles in LinkType definitions. Edit dates on the timeline.");
+    new Setting(ganttEl).setName("Include milestones in recalculation")
+      .setDesc("Include milestone dates when recalculating dependencies. Off by default.")
+      .addToggle(toggle => toggle.setValue(this.plugin.settings.includeMilestones === true)
+        .onChange(async value => {
+          this.plugin.settings.includeMilestones = value;
+          this.plugin.refreshGanttViews();
+          await this.plugin.savePluginSettings();
+        }));
 
-    new Setting(interactionEl)
-      .setName("Show badges key").setClass("nosygraph-settings-key")
-      .setDesc("Hold this key while a graph is focused to show all LinkType badges on visible nodes.")
-      .addText((text) => {
-        text
-          .setPlaceholder(DEFAULT_SETTINGS.showAllLinkTypeBadgesKey)
-          .setValue(this.plugin.settings.showAllLinkTypeBadgesKey)
-          .onChange(async (value) => {
-            const next = String(value ?? "").trim().toLowerCase();
-            this.plugin.settings.showAllLinkTypeBadgesKey = next || DEFAULT_SETTINGS.showAllLinkTypeBadgesKey;
-            this.plugin.applyShowAllLinkTypeBadgesKeyToOpenViews();
-            await this.plugin.savePluginSettings();
-          });
-      });
+    const defaults = this.plugin.settings.defaultGanttSchedules;
+    new Setting(ganttEl).setName("Default Gantt schedules").setClass("nosygraph-settings-list")
+      .setDesc("One vault path per line, in display order. Leave blank for dateStart/dateEnd or enter [] for no mappings.")
+      .addTextArea(text => text.setValue(Array.isArray(defaults) ? defaults.join("\n") || "[]" : "")
+        .onChange(async value => {
+          this.plugin.settings.defaultGanttSchedules = !value.trim() ? undefined : value.trim() === "[]" ? []
+            : value.split("\n").map(line => line.trim()).filter(Boolean);
+          this.plugin.applyGraphCapableNoteDefaultsToOpenViews();
+          await this.plugin.savePluginSettings();
+        }));
 
-    new Setting(interactionEl)
-      .setName("Freeze graph key").setClass("nosygraph-settings-key")
-      .setDesc("Hold this key while a graph is focused to freeze node and container movement.")
-      .addText((text) => {
-        text
-          .setPlaceholder(DEFAULT_SETTINGS.freezeGraphKey)
-          .setValue(this.plugin.settings.freezeGraphKey)
-          .onChange(async (value) => {
-            const next = String(value ?? "").trim().toLowerCase();
-            this.plugin.settings.freezeGraphKey = next || DEFAULT_SETTINGS.freezeGraphKey;
-            this.plugin.applyFreezeGraphKeyToOpenViews();
-            await this.plugin.savePluginSettings();
-          });
-      });
-
-    const advancedEl = containerEl.createDiv({ cls: "nosygraph-settings-advanced" });
-    new Setting(advancedEl)
-      .setName("Advanced configuration")
-      .setDesc("Customize note identification and YAML property names to match your vault.")
-      .setHeading();
-
-    const identifiersEl = this.addAdvancedSettingsSection(advancedEl, "Note identifiers", "Choose the YAML property and value used to recognize each kind of note. Matching ignores capitalization and accepts lists and wiki links.");
-    this.addNoteTypeIdentifierSetting(identifiersEl, "Graph notes", "Notes that should open as NosyGraph graph notes.", "graph");
-    this.addNoteTypeIdentifierSetting(identifiersEl, "LinkType notes", "Notes that define graph link types.", "linkType");
-    this.addNoteTypeIdentifierSetting(identifiersEl, "Group notes", "Notes that define graph groups.", "group");
-
+    const advancedEl = this.addSettingsSection(containerEl, "Advanced property mappings",
+      "These fields name YAML properties. Clear a field to restore its default name. Default names remain readable. Changing a mapping leaves existing notes untouched.");
     const graphPropertiesEl = this.addAdvancedSettingsSection(advancedEl, "Graph property names", "Map graph and node settings to your YAML property names. Default names remain readable; new writes use your mappings.");
     this.addGraphPropertySetting(graphPropertiesEl, "Root nodes", "Graph-note list of root node links.", "rootNodes");
     this.addGraphPropertySetting(graphPropertiesEl, "Root node properties", "Graph-note list of property names whose linked notes become root nodes.", "rootNodeProperties");
-    this.addGraphPropertySetting(graphPropertiesEl, "Expansion LinkTypes", "Graph-note list of active expansion LinkType notes.", "activeLinkTypes");
-    this.addGraphPropertySetting(graphPropertiesEl, "Overlay LinkTypes", "Graph-note list of active overlay LinkType notes.", "activeOverlayLinkTypes");
-    this.addGraphPropertySetting(graphPropertiesEl, "Visible LinkTypes", "Graph-note list of LinkType properties/keys whose edges are shown only between already visible nodes.", "visibleLinkTypes");
-    this.addGraphPropertySetting(graphPropertiesEl, "Visible LinkType line style", "Graph-note property whose value controls visible/default visible LinkType edges: dashed or normal.", "visibleLinkTypeLineStyle");
+    this.addGraphPropertySetting(graphPropertiesEl, "Active LinkTypes", "Project activation list, including links previously called Expansion.", "activeLinkTypes");
+    this.addGraphPropertySetting(graphPropertiesEl, "Gantt schedules", "Ordered project Schedule links.", "ganttSchedules");
+    this.addGraphPropertySetting(graphPropertiesEl, "Undated node spacing", "Project Gantt spacing.", "ganttNodeSpacing");
+    this.addGraphPropertySetting(graphPropertiesEl, "Badge Schedule", "Preferred project Schedule link.", "ganttBadgeSchedule");
     this.addGraphPropertySetting(graphPropertiesEl, "Discovered link line style", "Graph-note property whose value controls discovered/active link edges: dashed or normal.", "discoveredLinkLineStyle");
     this.addGraphPropertySetting(graphPropertiesEl, "Auto-expand dropped LinkTypes", "Graph-note boolean that controls whether dropping a node onto a badge automatically expands that badge after the YAML mutation.", "autoExpandDroppedLinkTypes");
+    this.addGraphPropertySetting(graphPropertiesEl, "Style Rules", "Graph node appearance.", "activeStyleRules");
     this.addGraphPropertySetting(graphPropertiesEl, "Groups", "Graph-note list of active group notes.", "activeGroups");
     this.addGraphPropertySetting(graphPropertiesEl, "Connected Base filters", "Graph-note Base view link or list of links. Matching notes from all connected views are combined.", "connectedBaseFilter");
     this.addGraphPropertySetting(graphPropertiesEl, "Gravity", "Graph-note force gravity setting.", "graphForceGravity");
@@ -2875,20 +3133,26 @@ class BasesGraphSettingTab extends PluginSettingTab {
     this.addGraphPropertySetting(graphPropertiesEl, "Layout", "Graph-note layout property.", "graphLayout");
     this.addGraphPropertySetting(graphPropertiesEl, "Embedded container color", "Graph-note color used when this graph is embedded in another graph.", "graphContainerColor");
     this.addGraphPropertySetting(graphPropertiesEl, "Embedded container force", "Graph-note centering force used when this graph is embedded in another graph.", "graphContainerLinkForce");
-    this.addGraphPropertySetting(graphPropertiesEl, "Show node icons", "Graph-note boolean that controls whether node and group icons/images are rendered.", "showNodeIcons");
+    this.addGraphPropertySetting(graphPropertiesEl, "Show node icons", "Graph-note boolean that controls whether node and Style Rule icons/images are rendered.", "showNodeIcons");
     this.addGraphPropertySetting(graphPropertiesEl, "Individual node size", "Node-note property that overrides a single node size.", "nodeIndividualSize");
     this.addGraphPropertySetting(graphPropertiesEl, "Node icon", "Node-note property that stores an emoji/text icon or image link/path.", "graphIcon");
 
     const linkPropertiesEl = this.addAdvancedSettingsSection(advancedEl, "LinkType property names", "Map the YAML properties used by LinkType definitions. Default names remain readable; new writes use your mappings.");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Label", "Display label/key of the LinkType.", "key");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Linked property", "YAML property or property list this LinkType reads on regular notes.", "property");
-    this.addLinkTypePropertySetting(linkPropertiesEl, "Write property", "Lens property receiving relationship mutations; if omitted, the first read property is used.", "writeProperty");
-    this.addLinkTypePropertySetting(linkPropertiesEl, "Link type", "Force Based, Direction Based, parent container, or lens behavior.", "linkType");
-    this.addLinkTypePropertySetting(linkPropertiesEl, "Discovery direction", "Outgoing reads the current note; incoming finds notes whose configured property points to it.", "linkDiscoveryDirection");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Write property", "Lens property for relationship changes. Defaults to the first read property.", "writeProperty");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Link type", "Force Based, Direction Based or Lens. Existing Parent definitions remain readable. New Parent creation is retired.", "linkType");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Derive parent dates from children", "Lens summary opt-in.", "deriveParentDates");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Discovery direction", "Outgoing reads links on this note. Incoming finds notes pointing here. Both reads in both directions.", "linkDiscoveryDirection");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Arrow direction", "Pointer direction used by rendered link arrows.", "pointerDirection");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Badge color", "Primary color used for the LinkType badge.", "color");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Gantt role", "Optional relationship role in Gantt.", "ganttRole");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Badge position", "Preferred side for Graph and Gantt badges.", "badgePosition");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Badge icon", "Optional registered icon name, emoji, or short text shown on this LinkType's badges.", "linkTypeIcon");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Line color", "Rendered link line color.", "linkLineColor");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Transparency", "Percent transparent.", "linkLineTransparency");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Line type", "Solid, dashed or dotted.", "linkLineType");
+    this.addLinkTypePropertySetting(linkPropertiesEl, "Arrowhead size", "Percent of normal size.", "linkArrowheadSize");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Line thickness", "Rendered link line thickness.", "linkLineThickness");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Link force", "Force-based link strength.", "linkForce");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Link distance", "Force-based target link distance.", "linkDistance");
@@ -2898,16 +3162,117 @@ class BasesGraphSettingTab extends PluginSettingTab {
     this.addLinkTypePropertySetting(linkPropertiesEl, "Discovery", "Whether this LinkType can discover linked notes.", "linkDiscovery");
     this.addLinkTypePropertySetting(linkPropertiesEl, "Duplicate nodes", "Whether this LinkType creates duplicate expansion nodes.", "linkDuplicateNodes");
 
-    const groupPropertiesEl = this.addAdvancedSettingsSection(advancedEl, "Group property names", "Map the YAML properties used by group definitions. Default names remain readable.");
-    this.addGroupPropertySetting(groupPropertiesEl, "Grouped property", "YAML property evaluated by the group rule.", "property");
-    this.addGroupPropertySetting(groupPropertiesEl, "Operator", "Group matching operator, such as equals, contains, or exists.", "operator");
-    this.addGroupPropertySetting(groupPropertiesEl, "Value", "Group matching value.", "value");
-    this.addGroupPropertySetting(groupPropertiesEl, "Color", "Group color applied to matching nodes.", "color");
-    this.addGroupPropertySetting(groupPropertiesEl, "Icon", "Group icon property used for matching graph nodes.", "icon");
+    new Setting(advancedEl).setName("Group assignment property key")
+      .setDesc("Property on Group notes listing one or more task link properties.")
+      .addText(text => {
+        text.setPlaceholder(DEFAULT_SETTINGS.groupTypeAssignmentKey).setValue(this.plugin.settings.groupTypeAssignmentKey);
+        const input = text.inputEl;
+        input.onchange = () => {
+          const key = input.value.trim() || DEFAULT_SETTINGS.groupTypeAssignmentKey;
+          const { noteTypeIdentifiers, linkTypePropertyKeys } = this.plugin.settings;
+          if ([noteTypeIdentifiers.group.property, linkTypePropertyKeys.linkDiscoveryDirection, "linkDiscoveryDirection"]
+            .some(name => name.toLowerCase() === key.toLowerCase())) {
+            input.value = this.plugin.settings.groupTypeAssignmentKey;
+            new Notice("Choose distinct assignment, discovery and identifier keys.");
+            return;
+          }
+          input.value = this.plugin.settings.groupTypeAssignmentKey = key;
+          this.plugin.refreshGanttViews();
+          for (const leaf of this.app.workspace.getLeavesOfType(BASES_GRAPH_VIEW))
+            if (leaf.view instanceof BasesGraphView) leaf.view.refreshGanttLenses();
+          void this.plugin.savePluginSettings();
+        };
+      });
+    const groupPropertiesEl = this.addAdvancedSettingsSection(advancedEl, "Style Rule property names", "Map the YAML properties used by Style Rules. Default names remain readable.");
+    this.addGroupPropertySetting(groupPropertiesEl, "Condition property", "YAML property evaluated by the Style Rule.", "property");
+    this.addGroupPropertySetting(groupPropertiesEl, "Operator", "Style Rule matching operator, such as equals, contains, or exists.", "operator");
+    this.addGroupPropertySetting(groupPropertiesEl, "Value", "Style Rule matching value.", "value");
+    this.addGroupPropertySetting(groupPropertiesEl, "Color", "Style Rule color applied to matching nodes.", "color");
+    this.addGroupPropertySetting(groupPropertiesEl, "Icon", "Style Rule icon property used for matching graph nodes.", "icon");
 
-    const legacyEl = this.addAdvancedSettingsSection(advancedEl, "Legacy compatibility", "Property mappings for older LinkType notes. Use Discovery direction for relationship reads and Arrow direction for rendered arrows.");
+    const legacyEl = this.addAdvancedSettingsSection(advancedEl, "Compatibility · Overlay, Visible and direction", "Older project and LinkType notes can still use these fields. Manage active LinkTypes together in Project options.");
+    this.addGraphPropertySetting(legacyEl, "Overlay LinkTypes", "Older activation list read alongside Active LinkTypes.", "activeOverlayLinkTypes");
+    this.addGraphPropertySetting(legacyEl, "Visible LinkTypes", "Older project selectors read as part of LinkType activation.", "visibleLinkTypes");
+    this.addGraphPropertySetting(legacyEl, "Visible LinkType line style", "Older line style for connections between visible nodes.", "visibleLinkTypeLineStyle");
     this.addLinkTypePropertySetting(legacyEl, "Legacy relationship direction", "YAML property used as a fallback for arrow direction when a LinkType has no explicit Arrow direction property. It does not control relationship discovery.", "direction");
 
+  }
+
+  private addShortcuts(parent: HTMLElement) {
+    const edit = this.plugin.settings;
+    const update: (() => void)[] = [];
+    const refresh = () => update.forEach(render => render());
+    new Setting(parent).setName("Default Gantt edit behavior")
+      .setDesc("Drag a date handle or bar body. Hold one movement key to switch modes, then release to restore the default.")
+      .addDropdown(d => d.addOptions(modes).setValue(mapping(edit).base).onChange(async value => {
+        edit.ganttMode = value as Mode;
+        refresh();
+        this.plugin.refreshGanttShortcuts();
+        await this.plugin.savePluginSettings();
+      }));
+    const effects: Record<Shortcut, string> = {
+      showAllLinkTypeBadgesKey: "Reveal all available badges in the active view.",
+      freezeGraphKey: "Pause Graph motion or drag a Gantt object to a badge. Release to resume movement.",
+      ganttStartKey: "", ganttBarKey: "",
+      ganttExactKey: "Align successors once using the movement mode or Schedule defaults.",
+      ganttFreeKey: "Bypass endpoint grid snapping and fine steps. Dependency alignment stays separate."
+    };
+    const movement = { edit: "Change only the edited dates.", starts: "Move successor starts and adjust direct blocker finishes when a task start changes.", bars: "Move whole successor bars and adjust direct blocker finishes when a task start changes." };
+    const wrap = parent.createDiv({ cls: "nosygraph-shortcuts" });
+    const table = wrap.createEl("table", { attr: { "aria-label": "Hold shortcuts", role: "table" } });
+    const header = table.createEl("thead").createEl("tr");
+    for (const text of ["Action", "Hold", "View", "Effect", "Default"]) header.createEl("th", { text });
+    const body = table.createEl("tbody");
+    for (const field of shortcutFields) {
+      const row = body.createEl("tr", { attr: { role: "row" } });
+      const title = row.createEl("th", { attr: { scope: "row", role: "rowheader" } });
+      const select = row.createEl("td", { attr: { role: "cell" } }).createEl("select", { cls: "dropdown" });
+      const { initial, choices } = shortcuts[field];
+      const current = keyFor(edit, field);
+      if (!choices.includes(current)) select.createEl("option", { value: current, text: current || "Unset" }).disabled = true;
+      for (const key of choices) select.createEl("option", { value: key, text: key.toUpperCase() });
+      row.createEl("td", { attr: { role: "cell" }, text: field.startsWith("gantt") ? "Gantt" : "Graph + Gantt" });
+      const effect = row.createEl("td", { attr: { role: "cell" } });
+      const reset = row.createEl("td", { attr: { role: "cell" } }).createEl("button", { text: "Reset " + initial.toUpperCase() });
+      update.push(() => {
+        const name = shortcutLabels(edit)[field];
+        const value = keyFor(edit, field);
+        const { first, second } = mapping(edit);
+        title.setText(name);
+        select.setAttribute("aria-label", name);
+        select.value = value;
+        reset.disabled = value === initial;
+        reset.setAttribute("aria-label", "Reset " + name + " to " + initial.toUpperCase());
+        const text = field === "ganttStartKey" ? movement[first] : field === "ganttBarKey" ? movement[second] : effects[field];
+        effect.setText(text);
+        const error = shortcutError(edit, field, value);
+        if (error && (field === "ganttFreeKey" || value !== keyFor(edit, "ganttFreeKey") || mapping(edit).problem))
+          effect.createDiv({ cls: "mod-warning", text: (field === "ganttFreeKey" ? "Inactive. " : "") + error });
+      });
+      const assign = (value: string) => {
+        const error = shortcutError(edit, field, value);
+        if (error) {
+          select.value = keyFor(edit, field);
+          new Notice(error);
+          return;
+        }
+        edit[field] = value;
+        if (field === "freezeGraphKey") {
+          edit.freezeKeyOverride = value;
+          this.plugin.applyFreezeGraphKeyToOpenViews();
+        } else if (field === "showAllLinkTypeBadgesKey") this.plugin.applyShowAllLinkTypeBadgesKeyToOpenViews();
+        else this.plugin.refreshGanttShortcuts();
+        refresh();
+        void this.plugin.savePluginSettings();
+      };
+      select.onchange = () => assign(select.value);
+      reset.onclick = () => assign(initial);
+    }
+    refresh();
+    const help = parent.createDiv({ cls: "setting-item-description" });
+    help.createEl("p", { text: "Hold keys in the active view outside editors and dialogs. Esc cancels Gantt date and badge drags. Switching panes or leaving the window clears held actions." });
+    help.createEl("p", { text: "Fixed gestures remain available after remapping. Alt-drag empty Graph space to select. Alt-click a date handle or badge for input." });
+    help.createEl("p", { text: "Assign commands such as Open Graph and Project options in Obsidian Settings → Hotkeys. Check there for conflicts with these hold keys." });
   }
 
   private addSettingsSection(parent: HTMLElement, name: string, description: string): HTMLElement {
@@ -2953,19 +3318,19 @@ class BasesGraphSettingTab extends PluginSettingTab {
     containerEl: HTMLElement,
     name: string,
     desc: string,
-    key: "defaultRootNodeProperties" | "defaultActiveGroups" | "defaultVisibleLinkTypes"
+    key: "defaultLenses" | "defaultRootNodeProperties" | "defaultActiveStyleRules" | "defaultVisibleLinkTypes"
   ): void {
     new Setting(containerEl)
       .setName(name).setClass("nosygraph-settings-list")
       .setDesc(desc)
       .addTextArea((text) => {
         text
-          .setPlaceholder(key === "defaultActiveGroups"
+          .setPlaceholder(key === "defaultLenses" ? "[[Parts]]\n[[Children]]" : key === "defaultActiveStyleRules"
             ? "One value per line or comma-separated"
             : "Separate plain values with spaces, commas, semicolons, or new lines")
           .setValue(this.plugin.settings[key].join("\n"))
           .onChange(async (value) => {
-            this.plugin.settings[key] = key === "defaultRootNodeProperties"
+            this.plugin.settings[key] = key === "defaultLenses" ? normalizeDefaultLenses(value) : key === "defaultRootNodeProperties"
               ? this.plugin.normalizeRootNodePropertySettingArray(value)
               : key === "defaultVisibleLinkTypes"
                 ? this.plugin.normalizeVisibleLinkTypeSettingArray(value)
@@ -3034,54 +3399,78 @@ class BasesGraphSettingTab extends PluginSettingTab {
     desc: string,
     key: keyof NoteTypeIdentifierSettings
   ): void {
-    const defaults = DEFAULT_NOTE_TYPE_IDENTIFIERS[key];
-    new Setting(containerEl)
-      .setName(name)
-      .setDesc(desc)
-      .addText((text) => {
-        const label = text.inputEl.parentElement?.createEl("label", { cls: "nosygraph-settings-identifier-field" });
-        label?.createSpan({ text: "YAML property" });
-        label?.appendChild(text.inputEl);
-        text.inputEl.setAttribute("aria-label", name + " YAML property");
-        text.inputEl.setAttribute("title", "YAML property");
-        text
-          .setPlaceholder(defaults.property)
-          .setValue(this.plugin.settings.noteTypeIdentifiers[key].property)
-          .onChange(async (value) => {
-            const current = this.plugin.settings.noteTypeIdentifiers[key];
-            this.plugin.settings.noteTypeIdentifiers = normalizeNoteTypeIdentifiers({
-              ...this.plugin.settings.noteTypeIdentifiers,
-              [key]: {
-                ...current,
-                property: String(value ?? "").trim() || defaults.property
-              }
-            });
-            this.plugin.applyNoteTypeIdentifiersToOpenViews();
-            await this.plugin.savePluginSettings();
-          });
-      })
-      .addText((text) => {
-        const label = text.inputEl.parentElement?.createEl("label", { cls: "nosygraph-settings-identifier-field" });
-        label?.createSpan({ text: "Matching value" });
-        label?.appendChild(text.inputEl);
-        text.inputEl.setAttribute("aria-label", name + " matching value");
-        text.inputEl.setAttribute("title", "Matching value");
-        text
-          .setPlaceholder(defaults.value)
-          .setValue(this.plugin.settings.noteTypeIdentifiers[key].value)
-          .onChange(async (value) => {
-            const current = this.plugin.settings.noteTypeIdentifiers[key];
-            this.plugin.settings.noteTypeIdentifiers = normalizeNoteTypeIdentifiers({
-              ...this.plugin.settings.noteTypeIdentifiers,
-              [key]: {
-                ...current,
-                value: String(value ?? "").trim() || defaults.value
-              }
-            });
-            this.plugin.applyNoteTypeIdentifiersToOpenViews();
-            await this.plugin.savePluginSettings();
-          });
-      });
+    const settings = this.plugin.settings;
+    const initial = settings.noteTypeIdentifiers[key];
+    let mode = identifierMode(initial);
+    const section = containerEl.createDiv();
+    const status = section.createEl("p", { cls: "setting-item-description" });
+    let example = identifierYaml(initial, this.app);
+    let preview: NoteTypeIdentifierSettings | undefined;
+    const invalidate = () => {
+      preview = undefined;
+      status.textContent = "Preview changes before applying.";
+    };
+    const row = new Setting(section).setName(name).setDesc(desc);
+    const editor = section.createEl("textarea", { attr: { "aria-label": name + " YAML", rows: "2" } });
+    setStyle(editor, "width", "100%");
+    editor.value = example;
+    editor.oninput = () => { example = editor.value; invalidate(); };
+    row.addDropdown(menu => menu.addOption("tag", "Tag").addOption("link", "Note link")
+      .addOption("custom", "Custom value").setValue(mode).onChange(value => {
+        mode = value === "tag" || value === "link" ? value : "custom";
+        const preset: NoteTypeIdentifier = mode === identifierMode(initial) ? initial : mode === "tag"
+          ? tagIdentifier(key) : mode === "link" ? { mode, property: "type", value: "[[" + name.replace(/ notes$/, "") + "]]" }
+            : DEFAULT_NOTE_TYPE_IDENTIFIERS[key];
+        editor.value = example = identifierYaml(preset, this.app);
+        invalidate();
+      }));
+    let baseline = settings.noteTypeIdentifiers;
+    row.addButton(button => button.setButtonText("Preview").onClick(() => {
+      invalidate();
+      try {
+        const parsed: unknown = parseYaml(example);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length !== 1) throw Error();
+        const [property, raw] = Object.entries(parsed)[0];
+        const scalar: unknown = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+        if (typeof scalar !== "string" && typeof scalar !== "boolean" && typeof scalar !== "number") throw Error();
+        const draft = { mode, property: property.trim(), value: String(scalar).trim() };
+        baseline = settings.noteTypeIdentifiers;
+        const next = normalizeNoteTypeIdentifiers({ ...baseline, [key]: draft });
+        const reserved = key === "schedule" ? ["startProperty", "endProperty"] : key === "graph"
+          ? Object.entries(settings.graphPropertyKeys).filter(([field]) => field !== "graphMarker").map(([, v]) => v)
+          : key === "group" ? [settings.groupTypeAssignmentKey, "assignmentProperty", settings.linkTypePropertyKeys.linkDiscoveryDirection, "linkDiscoveryDirection"]
+          : Object.values(key === "styleRule" ? settings.groupPropertyKeys : settings.linkTypePropertyKeys);
+        if (!draft.property || !draft.value || !validIdentifier(next[key], this.app, reserved)) throw Error();
+        let gained = 0, lost = 0, kept = 0;
+        for (const file of this.app.vault.getMarkdownFiles()) {
+          const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+          const before = frontmatterMatchesIdentifier(fm, baseline[key], this.app, file.path);
+          const after = frontmatterMatchesIdentifier(fm, next[key], this.app, file.path);
+          if (before && after) kept++;
+          else if (before) lost++;
+          else if (after) gained++;
+        }
+        status.textContent = kept + " retained, " + gained + " gained, " + lost + " lost.";
+        editor.value = example = identifierYaml(next[key], this.app);
+        preview = next;
+      } catch {
+        status.textContent = "Check the YAML, identifier collisions and link target. Use one value or a one-item list.";
+      }
+    }));
+    row.addButton(button => button.setButtonText("Apply").onClick(async () => {
+      if (!preview || baseline !== settings.noteTypeIdentifiers) return invalidate();
+      settings.noteTypeIdentifiers = preview;
+      preview = undefined;
+      try {
+        await this.plugin.savePluginSettings();
+      } catch {
+        settings.noteTypeIdentifiers = baseline;
+        status.textContent = "Could not save identifiers. Preview and try again.";
+        return;
+      }
+      this.plugin.applyNoteTypeIdentifiersToOpenViews();
+      status.textContent = "Applied. No notes changed.";
+    }));
   }
 }
 /* eslint-enable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- Re-enable dynamic-data lint rules after this module. */

@@ -1,8 +1,9 @@
+import { isObsidianGraphCapable } from "./ObsidianGraphCapability";
 import { describe, expect, it, vi } from "vitest";
 import { TFile } from "obsidian";
 
 vi.mock("obsidian", () => ({
-  FileView: class {}, Modal: class {}, Component: class {},
+  EditableFileView: class {}, FileView: class {}, Modal: class {}, Component: class {},
   TFile: class {}, TFolder: class {}, Menu: class {}, Notice: class {}
 }));
 
@@ -30,6 +31,7 @@ function fixture(defaults = false) {
   const view = Object.assign(Object.create(BasesGraphView.prototype), {
     file: graph, initialized: true,
     graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
+    globalLinkTypeRegistry: { getAll: () => [] },
     noteTypeIdentifiers: DEFAULT_NOTE_TYPE_IDENTIFIERS,
     defaultRootNodeProperties: defaults ? ["members"] : [],
     fileModeRootFiles: [a],
@@ -165,4 +167,24 @@ describe("configured root links refresh open graphs and lenses", () => {
     const expanded = { ...snapshot(a.path), origin: { kind: "expansion", sourceNodeId: b.path, linkType: "related" } };
     expect(view.mergeConfiguredRootSnapshots([expanded], [snapshot(a.path)])).toEqual([snapshot(a.path)]);
   });
+});
+
+it("clears inherited root nodes when configured root properties are empty", () => {
+  const { view, graph, frontmatter, a } = fixture(true);
+  view.defaultRootNodeProperties = [];
+  frontmatter.rootNodes = ["[[A]]"];
+  expect(view.resolveRootNodeFilesFromGraphFrontmatter(frontmatter, graph).files).toEqual([]);
+  expect(view.mergeConfiguredRootSnapshots([snapshot(a.path)], [])).toEqual([]);
+  expect(isObsidianGraphCapable(view.app, graph, frontmatter, DEFAULT_GRAPH_PROPERTY_KEYS, [], DEFAULT_NOTE_TYPE_IDENTIFIERS.graph)).toBe(false);
+});
+
+it("returns no files for invalid rootNodeProperties and resolves string entries", () => {
+  const { view, graph, frontmatter, a } = fixture(true);
+  view.resolveBodyLinkFiles = vi.fn(() => [a]);
+  for (const raw of ["", null, []]) {
+    frontmatter.rootNodeProperties = raw;
+    expect(view.resolveRootNodeFilesFromGraphFrontmatter(frontmatter, graph).files).toEqual([]);
+  }
+  frontmatter.rootNodeProperties = ["None-type links"];
+  expect(view.resolveRootNodeFilesFromGraphFrontmatter(frontmatter, graph).files).toEqual([a]);
 });

@@ -29,7 +29,7 @@ export function requestGraphBadgeInput(
     try {
       refresh();
     } catch (error) {
-      console.error("[GraphLinkInput] Failed to refresh a graph after saving badge input:", error);
+      console.error("[GraphLinkInput] Failed to refresh a graph after saving badge input:");
     }
   };
   const input = new ObsidianGraphLinkInputHandler(app, host.matchClipboard, host.preference, membership, (entries, origin, option) => {

@@ -16,6 +16,9 @@ export interface GraphLinkWriteDescriptor {
 }
 
 export interface GraphLinkBadgeDropMutationRequest extends GraphLinkWriteDescriptor {
+  readonly lensBody?: true;
+  readonly isCurrent?: () => boolean;
+  readonly prepareValidation?: () => Promise<void>;
   readonly sources: readonly GraphLinkMutationNodeRef[];
   readonly origin?: GraphLinkInputOrigin;
 }
@@ -35,6 +38,7 @@ export interface GraphBadgeLinkInputRequest {
   readonly target: GraphLinkMutationNodeRef;
   readonly write: GraphLinkWriteDescriptor | null;
   readonly membership: GraphBadgeMembershipContext;
+  readonly prepareValidation?: () => Promise<void>;
   readonly isCurrent: () => boolean;
 }
 
@@ -42,13 +46,15 @@ export type GraphBadgeMembershipContext =
   | { kind: "unavailable"; reason: string }
   | { kind: "note"; ownerPath: string; referencePath: string; instanceId?: string }
   | { kind: "lens"; ownerPath: string; referencePath: string; instanceId: string;
-      definitionId: string; readProperties: readonly string[]; provenance: readonly string[] };
+      definitionId: string; readProperties: readonly string[]; provenance: readonly string[];
+      discoveryDirection: GraphLinkDiscoveryDirection };
 
 export interface GraphBadgeMembershipDestination {
   readonly ownerPath: string;
   readonly referencePath: string;
   readonly property: string;
   readonly lensDefinitionId?: string;
+  readonly direction?: GraphLinkDiscoveryDirection;
 }
 
 export interface GraphBadgeMembershipItem {

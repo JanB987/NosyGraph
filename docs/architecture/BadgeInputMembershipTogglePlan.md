@@ -183,7 +183,7 @@ Sources checked 2026-11-20: [Model guidance](https://learn.chatgpt.com/docs/mode
 
 ## Implementation prompt
 
-> Implement `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\BadgeInputMembershipTogglePlan.md`. Read the complete plan and applicable repository instructions, then inspect the touched source. This is a follow-up to the implemented badge clipboard feature; it intentionally replaces the old single-note-only membership augmentation rule.
+> Implement `docs/architecture/BadgeInputMembershipTogglePlan.md`. Read the complete plan and applicable repository instructions, then inspect the touched source. This is a follow-up to the implemented badge clipboard feature; it intentionally replaces the old single-note-only membership augmentation rule.
 >
 > Add one global persistent On-by-default “Also add to graph membership” toggle in the badge input and plugin settings. Apply it consistently to note selection, creation, and clipboard batches. When On, add confirmed primary successes/already-present links alongside the badge's parent under one matching membership property; let the user choose if several match. When Off, perform only the normal badge relationship addition. For Lens LinkType contexts, use the enclosing lens source note and the property through which the parent appears, never a synthetic runtime path. Keep badge write properties, enclosing membership properties, and runtime persistence ownership distinct.
 >

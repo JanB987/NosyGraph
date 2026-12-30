@@ -1,25 +1,166 @@
 # NosyGraph
 
-Build and explore structured, expandable graphs from your Obsidian notes.
+Open one Obsidian project as Markdown, Graph or Gantt. Explore relationships in Graph, then switch to Gantt to schedule the same notes. Dates and links live in Markdown properties.
 
-Version **0.3.1**. See the [release notes](docs/releases/0.3.1.md)
-and [release/verification guide](docs/releases/0.3.1-release-guide.md).
+**[0.4.0](docs/releases/0.4.0.md) is a desktop prerelease.** It requires **Obsidian 1.5.3 or later**. Mobile users should stay on [0.3.1](docs/releases/0.3.1.md). If you use Groups for Graph styling, [back up your vault and migrate those rules manually](docs/upgrade.md#from-published-031) before using Gantt Groups.
 
-NosyGraph is an Obsidian plugin for building interactive, property-driven graph views from Markdown notes. It reads relationships from note frontmatter, LinkType notes, group notes, graph notes, graph-capable notes, and Obsidian Bases views, then renders them as an explorable canvas graph with expandable links, embedded graph lenses, typed edges, grouping, and persistent graph-note state.
+[Quick start](#quick-start) · [Project options](#project-options) · [Gantt](#gantt) · [Graph features](#features) · [Property reference](#note-types) · [Changelog](CHANGELOG.md) · [Release checks](docs/releases/next-release-guide.md)
 
-**Beta warning:** This plugin is currently beta software. Use it first in a copied vault or with reliable backups enabled. Earlier development builds had a critical bug where an open graph note could sometimes be emptied when Obsidian reloaded while the graph view was active. This has not been seen recently, and safeguards have been added to block unsafe empty graph-state writes, but graph notes should still be treated as important data and backed up.
+![Seven tasks grouped by Phase and Section with five dependency arrows](docs/images/nosygraph-gantt.png)
 
-## Screenshots
+This April timeline groups seven tasks by phase and section. Follow the arrows from Research to Release to see which tasks depend on earlier work. The quick start below uses two January tasks. All four screenshots use NosyGraph's renderers with synthetic data in an offline test host.
 
-![NosyGraph graph with connected base and link types](docs/images/nosygraph-linktype-badges.png)
+## Quick start
+
+[Install the development build](#basic-setup) in a copied or empty vault. These examples use **fresh installation** identifiers. If you already have NosyGraph settings, compare the YAML with **Settings → NosyGraph → General and defaults → Note identifiers** first. Each block goes at the top of its own Markdown file in source mode.
+
+### Add to vault
+
+Create a folder named `Demo`. Add the two tasks and the project below. For the [grouping example](#phase-then-section), also create three empty heading notes in `Demo` called `Design.md`, `Build.md` and `Hardware.md`.
+
+**Demo/Prototype.md**
+
+```yaml
+---
+dateStart: "2027-01-04"
+dateEnd: "2027-01-06"
+phase: ["[[Demo/Design]]", "[[Demo/Build]]"]
+section: ["[[Demo/Hardware]]"]
+status: ready
+---
+```
+
+**Demo/Review.md**
+
+```yaml
+---
+dateStart: "2027-01-07"
+dateEnd: "2027-01-08"
+blocked_and: ["[[Demo/Prototype]]"]
+section: ["[[Demo/Hardware]]"]
+---
+```
+
+**Demo/Launch.md**
+
+```yaml
+---
+tags: [object/graph]
+rootNodes: ["[[Demo/Prototype]]", "[[Demo/Review]]"]
+---
+```
+
+Open Launch in a regular project tab. The separate, selection-following Graph Tab supports Graph and Markdown only. Use **Open as NosyGraph** to see two roots, then **Open as Gantt** to see two bars. Navigate to January 2027 if needed. Use **Open as Markdown** to inspect the project. Launch has no project badges yet. Follow [Schedule and dependency](#schedule-and-dependency) to activate the link from Review to Prototype, then [Phase then Section](#phase-then-section) to group the tasks.
+
+## Project options
+
+Open **Project options…** on Launch. Use **LinkTypes**, **Groups**, **Style Rules** and **Schedules** to select shared definitions. **Graph** controls layout and forces. **Gantt** controls grouping, undated node spacing and the Schedule used for badges. Finish with **Save project changes**. Cancel discards pending project choices. Creating or saving a shared definition writes its own note immediately and can affect every project using it.
+
+### Project LinkTypes
+
+**Project options → LinkTypes** sets the available badges for the whole project, including nested Lenses. NosyGraph combines `activeLinkTypes` with older `visibleLinkTypes` and `activeOverlayLinkTypes` lists. Saving a changed selection consolidates the choices into `activeLinkTypes`. To clear all three lists, choose **Remove project selection** and **Save project changes**. With no entries, the project has no badges. Plugin defaults apply separately to [standalone Graphs](#graph-capable-note).
+
+Vault-wide settings generally save automatically. For identifiers choose **Tag**, **Note link** or **Custom value**, review **Preview**, then **Apply**. Changing recognition rules does not rewrite existing notes.
+
+## Gantt
+
+### Schedule and dependency
+
+With no project or vault Schedule selection, Gantt reads `dateStart` and `dateEnd`. Two valid dates make a bar, one makes a marker and neither makes an undated node. Use `YYYY-MM-DD` or local time such as `2027-01-04T09:30` without a time zone. Check warnings for malformed dates.
+
+Create **Demo/Plan.md** to name this mapping. For another timeline lane, create a second Schedule with distinct task properties such as `actualStart` and `actualEnd`. Selecting a mapping leaves existing task values in place.
+
+```yaml
+---
+tags: [object/schedule]
+startProperty: dateStart
+endProperty: dateEnd
+calculationRule: resolveConflictsOnly
+preserveDuration: true
+---
+```
+
+Create the default LinkType folder `O3/LinkTypes` if needed and add **O3/LinkTypes/Dependencies.md** there. Review owns the link to Prototype, its blocker. The `blockedAnd` role gives that link scheduling meaning. With multiple blockers the dependent waits for all of them.
+
+```yaml
+---
+tags: [object/linktype]
+key: Dependencies
+linkType: Force Based
+property: blocked_and
+LinkDiscoveryDirection: outgoing
+ganttRole: blockedAnd
+---
+```
+
+Select Plan and Dependencies in Launch's Project options and save. Check the connection between Prototype and Review. Select and order Schedules to compare lanes. By default badges use the first active Schedule. **Recalculate…** can change related dates. Review the affected notes before applying. **Include milestones in recalculation** is off by default. Schedule rules also support `preserveBuffer` and `exactAlignment`.
+
+### Phase then Section
+
+Create **Demo/By phase.md** and **Demo/By section.md** respectively.
+
+```yaml
+---
+tags: [object/group]
+assignmentProperty: phase
+LinkDiscoveryDirection: outgoing
+---
+```
+
+```yaml
+---
+tags: [object/group]
+assignmentProperty: section
+LinkDiscoveryDirection: outgoing
+---
+```
+
+Activate both under **Groups** in Project options. Under **Gantt**, set the grouping levels to **By phase** followed by **By section** and save. Equivalent definition selections in Launch's existing frontmatter are shown below. The level order is set separately in Grouping.
+
+```yaml
+activeLinkTypes: ["[[O3/LinkTypes/Dependencies]]"]
+ganttSchedules: ["[[Demo/Plan]]"]
+activeGroups: ["[[Demo/By phase]]", "[[Demo/By section]]"]
+```
+
+- Prototype appears under both **Design → Hardware** and **Build → Hardware**. Both rows edit one note. Multiple links at both levels produce each matching combination.
+- Review appears under **Unassigned → Hardware**. Missing assignments stay visible. A broken link can instead show a missing target.
+- A Lens can span phases. Its members stay inside the Lens under its source and can have their own grouping. A member also included as a project root has its own outer placement. Changing a phase leaves Lens membership alone when those properties are separate.
+
+Drag a task link or bar to another heading in the same scope. Read the preview before dropping. A normal drop moves the displayed assignment, **Ctrl/Cmd** adds another and **Unassigned** clears **all** assignments at that level. A nested destination can change multiple levels. Try moving Review to Design, inspect its `phase` link, then use **Undo group drop** in that timeline. This undo applies to group drops only. If the underlying notes changed, refresh and check them before retrying.
+
+### Reading the timeline
+
+Hover over a task link or focus it with **Tab** to read its dates, Schedule and blocker details. A ⚠ marks a warning. A ⌛ marks a summary waiting for child dates.
+
+If you use the Style Settings plugin, try **NosyGraph → Gantt → Minimum row height** at 64 px. A short bar can fit its badges beside it. When a long bar fills the pane, the same badges may move above or below it and the row grows to keep the handles usable. **Minimum group heading height** controls the headings separately.
+
+### Editing and hold keys
+
+Drag horizontally on a bar to shift it or use an endpoint to resize it. Alt-click a date handle for input. **Esc** cancels a date or badge drag. Edits write task properties and can affect several notes. With the default **Edit only** mode, a drag changes only the edited dates.
+
+| Hold key | Default effect |
+| --- | --- |
+| B | Show badges on unselected Graph nodes, including inside Graph Lenses. Gantt task badges stay visible. |
+| Alt | Freeze Graph motion. In Gantt, hold before or during a bar drag to link. White date handles keep editing dates. |
+| R | Move successor starts. |
+| Shift | Move whole successor bars. |
+| G | Request exact alignment for this edit. |
+| N | Bypass endpoint snapping and fine steps. Dependency alignment remains separate. |
+
+The two successor modes can also adjust direct blocker finishes when a start changes. Use one movement key at a time. Changing the default mode changes which key temporarily selects Edit only. Check **Settings → NosyGraph** for the current bindings. Hold keys apply outside editors and dialogs. Assign commands separately in Obsidian's Hotkeys settings.
+
+## Graph screenshots
+
+![Launch selected with Tasks, References and Owner badges](docs/images/nosygraph-linktype-badges.png)
 
 ### Expandable Graph Lenses
 
-![NosyGraph graph with nested lenses](docs/images/nosygraph-lenses-overview.png)
+![A Lens on Launch showing Design, Prototype, Build and Review](docs/images/nosygraph-lenses-overview.png)
 
 ### Nested Lenses And Graph Navigation
 
-![NosyGraph nested lenses and connected nodes](docs/images/nosygraph-nested-lenses.png)
+![A second Lens opened from Review showing Testing, Feedback and Sign-off](docs/images/nosygraph-nested-lenses.png)
 
 ## Features
 
@@ -31,21 +172,21 @@ NosyGraph is an Obsidian plugin for building interactive, property-driven graph 
 - Migrate older graph-note JSON layouts to the current state layout.
 - Clear graph runtime data and rebuild it from graph-note frontmatter.
 - Configure graph-note property keys in plugin settings to fit existing vault conventions.
-- Choose a Markdown template under **Graph note template → Template file** to create new graph notes through Templater. Leave it empty to use the built-in graph note without Templater. Template output is preserved; a missing graph identifier is added, while a conflicting identifier opens in Markdown for correction.
+- Choose a Markdown template under **Graph note template → Template file** to create new graph notes through Templater. Leave it empty to use the built-in graph note without Templater. Template output is preserved. A missing graph identifier is added, while a conflicting identifier opens in Markdown for correction.
 
 ### Graph-Capable Notes
 
 - Open regular notes as graph views when they contain configured root-node properties.
-- Use plugin-level default `rootNodeProperties`, `activeGroups`, and `visibleLinkTypes` for graph-capable notes without writing defaults into note frontmatter.
+- Use default root properties and Style Rules without writing them into the note. Standalone Graphs can also use the default Visible list.
 - Override defaults per note through frontmatter.
 - Explicitly render graph transclusions only when using a graph-view subpath such as `![[Some Note#graphview]]`.
 
 ### Graph Tabs
 
 - Run **Open Graph Tab**, then use the upper-right mode button to switch between the graph and Obsidian’s Markdown editor in the same tab.
-- Markdown supports normal note editing, properties, and reading mode. With one selected node, it shows that note; when the selection is empty, it shows the graph source note. Select multiple notes to show the **Selected notes** list. Entries use their full paths, and opening an entry leaves the graph root and selection in place.
+- Markdown supports normal note editing, properties, and reading mode. With one selected node, it shows that note. When the selection is empty, it shows the graph source note. Select multiple notes to show the **Selected notes** list. Entries use their full paths, and opening an entry leaves the graph root and selection in place.
 - Drag the divider beside **Selected notes** to resize the list. NosyGraph saves the width for each graph note and restores it when you reopen that graph.
-- Use the chain button to link to a specific open tab, rather than to a note path. Linked Graph Tabs follow only that tab’s note and graph selection, including when it is inactive; selecting nodes in other tabs does not redirect them. If the source closes, use the chain button to relink or return to **Automatic**.
+- Use the chain button to link to a specific open tab. Linked Graph Tabs follow only that tab’s note and graph selection, including when it is inactive. Selecting nodes in other tabs does not redirect them. If the source closes, use the chain button to relink or return to **Automatic**.
 - Automatic mode follows the graph pane you last used, including rendered graph embeds, and keeps the normal active-note following rules. Each Graph Tab saves its own mode and source binding with the workspace.
 
 ### LinkTypes
@@ -58,9 +199,9 @@ NosyGraph is an Obsidian plugin for building interactive, property-driven graph 
 - Support outgoing, incoming, and bidirectional link discovery.
 - Support LinkTypes that create duplicate nodes where duplicate visual contexts are required.
 - Configure LinkType colors, badge colors, line colors, line thickness, arrow direction, link force, link distance, and duplicate behavior.
-- Use `visibleLinkTypes` to show typed edges only between nodes already visible in the graph.
+- Choose [project LinkTypes](#project-linktypes) once for Graph, Gantt and their Lenses.
 - Configure visible and discovered link styles as normal or dashed.
-- Set `linkTypeIcon` to an Obsidian/Lucide icon name, emoji, or short text. Default icons distinguish Lens, Force Based, Direction Based, and Parent badges; see [badge icon examples](#linktype-badge-icons).
+- Set `linkTypeIcon` to an Obsidian/Lucide icon name, emoji, or short text. Default icons distinguish Lens, Force Based, Direction Based, and Parent badges. See [badge icon examples](#linktype-badge-icons).
 
 ### Relationship Editing
 
@@ -78,6 +219,16 @@ NosyGraph is an Obsidian plugin for building interactive, property-driven graph 
 
 ### Lenses And Embedded Graphs
 
+In a Lens LinkType, **Lens view** defaults to **Same as host**. Choose **Graph** or **Gantt** to force that view inside either host. For example, set a Tasks Lens to Gantt to see the schedule inside a Graph.
+
+The opening Lens determines membership. The [project selection](#project-linktypes) determines which badges are available, even when a member has its own settings or the Lens defines `lensLinkTypes`. Each supported, valid LinkType appears once per node or task, even without targets.
+
+**Graph** shows badges on selected nodes. Hold **B** (the default badge shortcut) to reveal them across the active view, including nested Graph Lenses and unselected drop targets. Releasing the key or leaving the view hides unselected badges and keeps open Lenses intact.
+
+In a Graph Lens inside Gantt, click the card background to select, Shift-click to toggle additional cards, or click empty space to clear. The title opens the note. **Gantt task rows** keep badges visible on the designated **Badge Schedule** without selection or a held key.
+
+In **standalone Graphs**, under **LinkTypes inside Lens**, enter note paths separated by ` | `, use `*` to inherit or clear the field to hide all.
+
 - Expand graph-note nodes and graph-capable notes into graph lenses.
 - Open nested lenses from nodes inside lenses.
 - A Lens LinkType badge opens the notes linked under its configured read properties, without inserting the source node into the Lens. Lens membership keeps its viewport connector and does not create ordinary node-to-node edges or springs. Enable a separate Force Based or Direction Based LinkType when those edges are wanted.
@@ -94,15 +245,15 @@ NosyGraph is an Obsidian plugin for building interactive, property-driven graph 
 - Keep child nodes inside parent containers.
 - Support nested and overlapping containers.
 - Repel containers and nodes on the same hierarchy where appropriate.
-- Render container colors from LinkType or group configuration.
+- Render container colors from LinkType or Style Rule configuration.
 
-### Groups And Styling
+### Groups and Style Rules
 
-- Define group notes that style matching nodes by frontmatter conditions.
-- Apply group colors and icons to nodes.
-- Allow overlapping groups, with group priority based on `activeGroups` order.
-- Apply parent-graph groups to nodes inside embedded graphs and lenses.
-- Live-refresh group styling when relevant note frontmatter changes.
+- Activate Group notes through `activeGroups` to make linked levels available in Gantt.
+- Choose the levels in Gantt grouping. Each Group names one or more task link properties and one discovery direction.
+- Activate Style Rule notes through `activeStyleRules` for Graph appearance.
+- The first matching color and first matching icon win independently.
+- An absent selection inherits `defaultActiveStyleRules`, initially empty. Use `activeStyleRules: []` to suppress inheritance.
 - Configure active node indicator color, root node ring color, nearest visible linked node indicator, subnode opacity, icon opacity, and graph background color.
 
 ### Node Rendering
@@ -110,7 +261,7 @@ NosyGraph is an Obsidian plugin for building interactive, property-driven graph 
 - Render default circular nodes.
 - Render text or emoji node icons from a configured note property.
 - Render image-based node icons, including PNG-style image files.
-- Render group icons from group notes.
+- Render Style Rule icons from Style Rule notes.
 - Set node size globally, by number of connections, or per individual node.
 - Keep selected node labels visible even above the normal text fade threshold.
 
@@ -157,7 +308,7 @@ NosyGraph is an Obsidian plugin for building interactive, property-driven graph 
 
 Install the plugin into the `.obsidian/plugins/nosygraph/` folder inside an Obsidian vault.
 
-The folder should contain:
+Copy these three files into the folder.
 
 ```text
 main.js
@@ -165,7 +316,7 @@ manifest.json
 styles.css
 ```
 
-For local development from source:
+Use all three files from the same build. Enable NosyGraph under **Settings → Community plugins**. For local development from source, build first and copy the resulting files to that folder.
 
 ```bash
 npm install
@@ -178,11 +329,13 @@ NosyGraph works locally inside Obsidian and does not make network requests.
 
 The plugin may enumerate Markdown files in the vault to resolve graph roots, graph capable notes, incoming links, discovered link types, connected Base view results, and missing-file relationships. This is needed because graph membership can depend on links and frontmatter relationships across multiple notes.
 
+Gantt also reads task dates, group membership and dependencies. Edits can write project state, shared definitions and linked notes. Templates run through the optional Templater plugin. Review template commands and use trusted templates.
+
 Clipboard access is used for explicit Copy and Cut actions in the graph view and for text supplied by a paste event. The badge input reads pasted text when you paste into it. NosyGraph does not read clipboard content for background processing.
 
 ## Note Types
 
-NosyGraph is built around Markdown notes with configurable frontmatter conventions. The property names below are the current defaults; many identifying and graph-note property keys can be changed in the plugin settings so the plugin can fit an existing vault.
+NosyGraph is built around Markdown notes with configurable frontmatter conventions. The property names below are the current defaults. Many identifying and graph-note property keys can be changed in the plugin settings so the plugin can fit an existing vault.
 
 ### Graph Note
 
@@ -190,17 +343,19 @@ A graph note is a persistent graph view. It defines the graph's roots and active
 
 | Property | Values | Description |
 | --- | --- | --- |
-| `o3Graph` | `true` | Default graph-note identifier. Configure its property and value under Note identifiers in plugin settings. |
+| `tags` | `[object/graph]` | Fresh-install graph identifier. Older settings can use `o3Graph: true`. Configure its property and value under Note identifiers in plugin settings. |
 | `rootNodes` | List of wiki links | Notes that are added as core/root nodes. |
 | `rootNodeProperties` | List of property names | Linked notes under these properties are resolved as root nodes. |
-| `activeLinkTypes` | List of LinkType note links | LinkTypes shown as expandable badges on nodes. Expanding a badge can add linked nodes. |
-| `activeOverlayLinkTypes` | List of LinkType note links | LinkTypes rendered as overlay relationships between already relevant/core nodes. |
-| `visibleLinkTypes` | List of LinkType note links, keys, or properties | Shows typed edges only between nodes already visible in the graph. It does not add nodes. |
-| `activeGroups` | List of group note links | Group rules that color or decorate matching nodes. Earlier entries have priority when group styling conflicts. |
+| `activeLinkTypes` | List of LinkType note links | Project selection for Graph, Gantt and nested Lenses. Omitted or empty means no badges unless legacy lists supply entries. |
+| `activeOverlayLinkTypes` | List of LinkType note links | Legacy Overlay selection. Review together with active and Visible lists. |
+| `visibleLinkTypes` | List of LinkType note links, keys, or properties | Legacy Visible selection. Use Project options to review activation. |
+| `ganttSchedules` | Ordered Schedule links | Omit to inherit. An explicit `[]` yields No mappings. |
+| `activeGroups` | Group links | Available Gantt levels. Omitted and `[]` both supply no linked levels. Retain the paths of definitions referenced by saved layouts. |
+| `activeStyleRules` | Style Rule links | Graph color and icon priority, highest first. |
 | `activeFilters` | List | Unused legacy field. Use connected Base filters for filtering. |
 | `connected_base_filter` | Wiki link to `.base#View`, or a list of links | Combines notes returned by all linked Bases views as filter/core nodes, deduplicated by note path. |
 | `autoExpandDroppedLinkTypes` | `true` or `false` | Controls whether dropping a node onto a LinkType badge also expands/refreshes that badge after the YAML mutation. If missing, the plugin default applies. |
-| `visibleLinkTypeLineStyle` | `dashed` or `normal` | Line style for edges generated by `visibleLinkTypes`, including plugin-default visible LinkTypes. |
+| `visibleLinkTypeLineStyle` | `dashed` or `normal` | Line style for Visible edges in standalone Graphs. |
 | `discoveredLinkLineStyle` | `dashed` or `normal` | Line style for discovered/expanded LinkType edges. |
 | `showNodeIcons` | `true` or `false` | Controls whether icon/image node rendering is enabled in this graph. |
 | `graph_background_color` | CSS color | Canvas background color for this graph view, for example `"#F7AA34"`. |
@@ -212,20 +367,20 @@ A graph note is a persistent graph view. It defines the graph's roots and active
 | `graphVelocity_RestThreshold` | Number | Velocity threshold below which the graph is treated as resting. |
 | `graphText_FadeThreshold` | Number | Zoom threshold controlling label/title fade behavior. |
 | `layoutId` | Layout identifier | Optional graph layout selector when multiple layouts are supported. |
-| `graphContainer_Color` | CSS color | Embedded graph/lens container color. If missing, group color inheritance may apply. |
+| `graphContainer_Color` | CSS color | Embedded graph/lens container color. If missing, Style Rule color inheritance may apply. |
 | `graphContainer_LinkForce` | Number | Force pulling embedded graph/lens nodes toward their local center. |
 | `o3graph` code block | JSON | Runtime state: visible node instances, positions, pins, badges, lenses, viewport, and UI state. Relationship truth remains in regular notes. |
 
 ### Graph-Capable Note
 
-A graph-capable note is a regular note that can be opened as a temporary graph view or expanded as a lens because it has linked notes under configured root-node properties. Plugin-level defaults can provide `rootNodeProperties`, `activeGroups`, and `visibleLinkTypes` without writing them into the note.
+A graph-capable note is a regular note that can be opened as a temporary graph view or expanded as a lens because it has linked notes under configured root-node properties. When opened on its own as a temporary Graph, the note can use **Default LinkTypes (legacy Visible list)** if it omits `visibleLinkTypes`. Inside a project, [project LinkTypes](#project-linktypes) take precedence.
 
 | Property | Values | Description |
 | --- | --- | --- |
 | `rootNodeProperties` | List of property names | Properties whose linked values become the graph-capable note's root nodes. |
 | Any listed root property | Wiki link or list of wiki links | The linked notes shown when the graph-capable note is opened as a graph or lens. |
-| `visibleLinkTypes` | List | Optional note-level override for typed visible edges between already included nodes. |
-| `activeGroups` | List | Optional note-level override for group styling. |
+| `visibleLinkTypes` | List | Legacy note-level Visible selection. |
+| `activeStyleRules` | List | Optional note-level override for Style Rule styling. |
 | `o3graph` code block | JSON | Optional runtime state for graph-capable note views/lenses where supported. |
 
 ### LinkType Note / Link Note
@@ -234,14 +389,17 @@ A LinkType note defines a reusable relationship type. It tells NosyGraph which Y
 
 | Property | Values | Description |
 | --- | --- | --- |
-| `o3LinkType` or configured type marker | `true`, or configured type value | Identifies the note as a LinkType note. Older/internal docs may also use a configurable `type: "[[link]]"` convention. |
+| `tags` | `[object/linktype]` | Fresh-install LinkType identifier. Older settings can use `o3LinkType: true`. |
 | `key` | Text | User-facing label shown in badges, menus, and debug output. Falls back to the file name if missing. |
 | `property` | Property name or list | YAML property/properties read for this LinkType. All listed properties are treated as equivalent read properties. The first listed property is the default write target for mutations. |
 | `LinkDiscoveryDirection` | `outgoing`, `incoming`, or `both` | Controls whether expansion reads links from the current note, searches for notes that link to the current note, or both. |
 | `direction` | `outgoing`, `incoming`, or `both` | Legacy arrow-direction fallback when PointerDirection is absent. Relationship reads use LinkDiscoveryDirection. |
-| `linkType` | `Force Based` or `parent` | `Force Based` renders normal edges. `parent` renders a parent/container relationship. |
+| `linkType` | `Force Based`, `Direction Based`, `lens` or `parent` | Choose ordinary edges, Lens membership or parent containers. |
+| `ganttRole` | `blockedAnd` | On a dependency LinkType, the dependent links to its blockers. |
+| `lensView` | `graph` or `gantt` | Omit to follow the host view. |
+| `lensLinkTypes` | List of LinkType references | Standalone Graphs inherit when omitted and hide badges for `[]`. Project badges always follow the project selection. |
 | `linkDuplicateNodes` | `true` or `false` | Allows duplicate visual node instances for semantic contexts when true. |
-| `recursive` | `true` or `false` | Legacy field retained in saved definitions; currently does not change expansion behavior. |
+| `recursive` | `true` or `false` | Saved for compatibility. It has no effect on expansion. |
 | `linkForce` | Number | Link-specific force strength. |
 | `linkDistance` | Number | Preferred link distance. |
 | `PointerDirection` | `outgoing`, `incoming`, or `none` | Visual arrow direction. |
@@ -249,13 +407,15 @@ A LinkType note defines a reusable relationship type. It tells NosyGraph which Y
 | `linkLineThickness` | Number | Edge thickness. Arrow size scales with thickness. |
 | `color` | CSS/hex color | Fallback badge/link color when `linkLineColor` is missing. |
 
-### Group Note
+### Group and Style Rule notes
 
-A group note defines a frontmatter condition and optional styling for matching nodes. Multiple active groups can overlap; the first matching group in `activeGroups` wins for conflicting styling such as color or icon.
+Use `tags: [object/group]` on a fresh install and set `assignmentProperty: section` or `assignmentProperty: [section, phase]`. Set `LinkDiscoveryDirection` to `outgoing`, `incoming` or `both`. Ordinary note links supply the headings. Only explicitly named properties participate.
+
+Use `tags: [object/stylerule]` for a fresh Style Rule. Use the actual identifiers and property names from settings. Update old notes, project references and defaults manually. Saving either shared definition affects all projects using it.
 
 | Property | Values | Description |
 | --- | --- | --- |
-| `o3Group` or configured type marker | `true`, or configured type value | Identifies the note as a group note. Older/internal docs may also use a configurable type value such as `[[graphGroup]]`. |
+| `tags` | `[object/stylerule]` | A vault configured for note links might use `type: "[[graphStyleRule]]"` instead. |
 | `property` | Property name | Frontmatter property checked on candidate notes. |
 | `operator` | `contains`, `equals`, or `exists` | Matching rule. |
 | `value` | Text, wiki link, or list value | Target value for `contains` or `equals`. Not required for `exists`. |
@@ -264,14 +424,14 @@ A group note defines a frontmatter condition and optional styling for matching n
 
 ### Regular Node Note
 
-Regular notes are the source of truth for graph relationships. Graph interactions should mutate these notes first; graph notes then reconcile their runtime state from Obsidian metadata and note frontmatter.
+Regular notes are the source of truth for graph relationships. Graph interactions should mutate these notes first. Graph notes then reconcile their runtime state from Obsidian metadata and note frontmatter.
 
 | Property | Values | Description |
 | --- | --- | --- |
 | Relationship properties | Wiki link or list of wiki links | Any property referenced by a LinkType, for example `parts`, `blocked_and`, `parents`, `project`, or `deliverables`. |
 | Configured node icon property | Text, emoji, symbol, or image link/path | Optional node icon/image property. The default key may be `graphIcon`, but users can remap it, for example to `icon`. |
 | Configured individual node size property | Number | Optional per-note node size override. |
-| Group-relevant properties | Any | Properties such as `status`, `type`, `project`, or `context` that active group notes use for styling. |
+| Style Rule properties | Any | Properties such as `status`, `type`, `project`, or `context` that active Style Rule notes use for styling. |
 
 ### Base View
 
@@ -281,12 +441,12 @@ Obsidian Bases files are not NosyGraph note types, but graph notes can reference
 | --- | --- | --- |
 | `connected_base_filter` | `[[Some Base.base#View Name]]`, or a list of such links | Resolves every linked view and combines matching notes as filter/core graph nodes. |
 
-For example, connect two views with:
+This example connects two views.
 
 ```yaml
 connected_base_filter:
-  - "[[db test.base#Graphs]]"
-  - "[[db task.base#waiting]]"
+  - "[[Projects.base#Graphs]]"
+  - "[[Tasks.base#waiting]]"
 ```
 
 The graph shows the union of their results. A note matching both views appears
@@ -303,22 +463,21 @@ An embedded graph note is a normal graph note used as a node inside another grap
 | Property | Values | Description |
 | --- | --- | --- |
 | Graph note properties | See Graph Note | The embedded graph note keeps its own roots, visible state, lenses, and runtime JSON. |
-| `graphContainer_Color` | CSS color | Optional embedded lens/container color. If empty, the parent graph's matching group color can be inherited. |
+| `graphContainer_Color` | CSS color | Optional embedded lens/container color. If empty, the parent graph's matching Style Rule color can be inherited. |
 | `graphContainer_LinkForce` | Number | Local centering force for nodes inside the embedded graph/lens. |
 
 ## Graph Note Example
 
 ```yaml
 ---
-o3Graph: true
+tags: [object/graph]
 rootNodes:
   - "[[Project A]]"
 activeLinkTypes:
   - "[[System/LinkTypes/LinkType - Parts]]"
-visibleLinkTypes:
   - "[[System/LinkTypes/LinkType - Blocked By]]"
-activeGroups:
-  - "[[System/Groups/Group - Tasks]]"
+activeStyleRules:
+  - "[[System/Styles/Tasks]]"
 graph_background_color: "#101820"
 graphForce_Gravity: 0.02
 graphForce_Repellent: 500
@@ -328,7 +487,7 @@ graphVelocity_RestThreshold: 0.015
 ---
 ```
 
-Graph notes store their runtime data in an `o3graph` code block. Regular relationship data should remain in the linked notes themselves; graph-note JSON is for view state and references.
+Graph notes store their runtime data in an `o3graph` code block. Regular relationship data should remain in the linked notes themselves. Graph-note JSON is for view state and references.
 
 ## Graph-Capable Note Example
 
@@ -351,7 +510,7 @@ A note with configured root-node properties can be opened directly in graph view
 
 ```yaml
 ---
-o3LinkType: true
+tags: [object/linktype]
 key: Parts
 property: parts
 direction: outgoing
@@ -362,12 +521,10 @@ linkDistance: 120
 PointerDirection: outgoing
 linkLineColor: "#00aaff"
 linkLineThickness: 2
-type:
-  - "[[Graph Link]]"
 ---
 ```
 
-LinkTypes can also list multiple properties:
+A LinkType can read several properties.
 
 ```yaml
 property:
@@ -382,7 +539,7 @@ All listed properties are treated as equivalent read properties for that LinkTyp
 Set `linkTypeIcon` in the LinkType note to use a registered Obsidian/Lucide icon, an emoji or symbol, or short literal text. The setting works with every LinkType mode.
 
 ```yaml
-o3LinkType: true
+tags: [object/linktype]
 key: Project scope
 linkType: lens
 property:
@@ -405,27 +562,27 @@ Missing, blank, or unrecognized values use the mode's default. Removing the prop
 
 Map a custom frontmatter key under **LinkType property names → Badge icon** in plugin settings. Each definition uses its own glyph, including lenses that share a read property.
 
-## Group Example
+## Style Rule example
 
 ```yaml
 ---
-o3Group: true
+tags: [object/stylerule]
 property: status
-operator: contains
-value: "[[ToDo]]"
+operator: equals
+value: ready
 color: "#F7AA34"
 groupIcon: "tool"
 ---
 ```
 
-Groups can overlap. If multiple active groups match a node, the first matching group in `activeGroups` wins for properties that conflict, such as color or icon.
+Save this as `Demo/Ready.md` and select it in **Style Rules** on Launch (`activeStyleRules: ["[[Demo/Ready]]"]`). Check the appearance of Prototype in Graph. Style Rules can overlap. The first matching color and icon are chosen independently in `activeStyleRules` order.
 
 ## Known Risks
 
-- This plugin writes to graph notes and relationship notes. Keep backups.
-- The earlier graph-note-emptying bug has not appeared recently, but the risk is important enough to keep documented until the plugin has more broad testing.
+- Keep backups of project, definition and task notes. A group edit or scheduling action can change several files. Check each affected file after a partial failure.
+- Earlier builds could empty an open graph note on Obsidian reload. Safeguards now block unsafe empty state writes. Test reopening with a copied vault.
 - Embedded graphs and lenses are powerful but still newer functionality. Test complex nested lens workflows on copied vaults before relying on them.
-- Very large graphs can still become visually dense or computationally heavy. Use filters, LinkTypes, groups, and lenses to keep graph views focused.
+- Very large graphs can still become visually dense or computationally heavy. Use filters, LinkTypes and lenses to keep graph views focused.
 
 ## Authorship And Development
 
@@ -435,11 +592,9 @@ The plugin manifest uses the id `nosygraph`, the name `NosyGraph`, and Jan Bergh
 
 ## Release Status
 
-Current status: beta. Current release: [0.3.1](https://github.com/JanB987/NosyGraph/releases/tag/0.3.1). See the [release notes](docs/releases/0.3.1.md) and [verification guide](docs/releases/0.3.1-release-guide.md) for the changes and known limitations.
+See the [0.4.0 prerelease notes](docs/releases/0.4.0.md), [changelog](CHANGELOG.md) and [prerelease checklist](docs/releases/next-release-guide.md). Automated Windows checks passed on Obsidian 1.5.3 and 1.16.2.
 
-Release history is recorded in [CHANGELOG.md](CHANGELOG.md).
-
-Before publishing to the official Obsidian Community Plugins directory, test at least:
+The following checks are planned before submission to the Obsidian Community Plugins directory.
 
 - opening graph notes while Obsidian starts,
 - reloading Obsidian with graph notes open,
@@ -455,8 +610,8 @@ Before publishing to the official Obsidian Community Plugins directory, test at 
 
 NosyGraph is released under the MIT License. See `LICENSE` for the full license text.
 
-### Graph note templates
+## Graph note templates
 
-In NosyGraph settings, choose a Markdown file under **Graph note template** to use it with **Create new graph note**. The picker includes the entire vault; the file does not need to be in Templater's template folder. Install and enable a compatible Templater plugin for a selected template. Clear the selection to use NosyGraph's built-in graph note without Templater. The new note is created in the active note's folder, or in the vault root when no note is active.
+In NosyGraph settings, choose a Markdown file under **Graph note template** to use it with **Create new graph note**. The picker includes the entire vault. The file does not need to be in Templater's template folder. Install and enable a compatible Templater plugin for a selected template. Clear the selection to use NosyGraph's built-in graph note without Templater. The new note is created in the active note's folder, or in the vault root when no note is active.
 
-The template supplies the complete note, and Templater commands (including prompts, rename, and move) run before the graph opens. NosyGraph adds the configured graph identifier if it is absent. A matching property is preserved; if the property conflicts, the note opens in Markdown so you can fix the template or graph identifier setting. A missing template or Templater does not fall back to built-in content.
+The template supplies the complete note, and Templater commands (including prompts, rename, and move) run before the graph opens. NosyGraph adds the configured graph identifier if it is absent. A matching property is preserved. If the property conflicts, the note opens in Markdown so you can fix the template or graph identifier setting. A missing template or Templater does not fall back to built-in content.

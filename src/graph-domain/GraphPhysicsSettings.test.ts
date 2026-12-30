@@ -78,7 +78,7 @@ describe("normalizeGraphPhysicsSettings", () => {
 });
 
 describe("resolveGraphLinkPhysicsPolicy", () => {
-  it("uses active force values before runtime overrides and clamps the result", () => {
+  it("uses active force values before runtime overrides without clipping", () => {
     expect(resolveGraphLinkPhysicsPolicy({
       activeDefinition: {
         mode: "force",
@@ -91,8 +91,8 @@ describe("resolveGraphLinkPhysicsPolicy", () => {
       }
     })).toEqual({
       mode: "force",
-      preferredDistance: 20,
-      strength: 0.3
+      preferredDistance: 5,
+      strength: 2
     });
   });
 
@@ -128,8 +128,8 @@ describe("resolveGraphLinkPhysicsPolicy", () => {
     })).toEqual({
       mode: "direction",
       direction: "right",
-      xSpacing: 120,
-      ySpacing: 1
+      xSpacing: 0,
+      ySpacing: 0.5
     });
   });
 });

@@ -253,7 +253,7 @@ export class ObsidianBaseViewFilterResolver {
 
   private async tryResolveWithBasesApi(baseFile: TFile, viewName: string | null): Promise<TFile[] | null> {
     const bases = this.getBasesApiCandidate();
-    if (!bases) return null;
+    if (!bases || (typeof bases !== "object" && typeof bases !== "function")) return null;
 
     const viewRef = { baseFile, basePath: baseFile.path, viewName };
     const methodNames = [
@@ -265,7 +265,7 @@ export class ObsidianBaseViewFilterResolver {
     ];
 
     for (const methodName of methodNames) {
-      const method = bases?.[methodName];
+      const method: unknown = Reflect.get(bases, methodName);
       if (typeof method !== "function") continue;
       try {
         const result = await method.call(bases, viewRef);
@@ -659,7 +659,7 @@ export class ObsidianBaseViewFilterResolver {
     const linkedPaths = new Set<string>();
     const cache = this.app.metadataCache.getFileCache(sourceFile);
     for (const link of cache?.links ?? []) {
-      const rawLink = String((link as Record<string, unknown>).link ?? "").trim();
+      const rawLink = String(link.link ?? "").trim();
       if (!rawLink) continue;
       const linkedFile = this.app.metadataCache.getFirstLinkpathDest(rawLink, sourceFile.path);
       if (linkedFile instanceof TFile) {

@@ -23,7 +23,7 @@ const expansion = (sourcePath: string, path: string, ...definitions: GraphCutDef
     owners: definitions.map((def, index) => ({ sourceNodeId: sourcePath, sourcePath, expansionId: String(index), definition: def }))
   } });
 
-function fixture(initial: Record<string, Record<string, unknown>>, selection: GraphNodeCutSelection[], defaults: string[] = []) {
+function fixture(initial: Record<string, Record<string, unknown>>, selection: GraphNodeCutSelection[], defaults: string[] = ["rootNodes"]) {
   const docs = structuredClone(initial);
   const files = new Map(Object.keys(docs).map(path => [path,
     Object.assign(new TFile(), { path, basename: path.split("/").at(-1)?.replace(/\.md$/, ""), extension: "md" })
@@ -135,7 +135,7 @@ describe("shared view and embed Cut host", () => {
     const report = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       await f.host.cut(f.view);
-      expect(report).toHaveBeenCalledWith("[NosyGraph] Cut failed", error);
+      expect(report).toHaveBeenCalledWith("[NosyGraph] Cut failed");
       expect(notices).toEqual(["Cut failed. Check graph memberships before retrying."]);
       expect(f.write).not.toHaveBeenCalled();
       expect(f.processFrontMatter).not.toHaveBeenCalled();
@@ -188,6 +188,37 @@ describe("shared view and embed Cut host", () => {
     expect(f.clipboard.match("[[C]]")).toEqual(["C.md"]);
   });
 
+  it("cuts an incoming Lens membership from the member using the live definition direction", async () => {
+    const children = definition("Children.md", ["parents", "assemblies"], "incoming", "lens");
+    const f = fixture({
+      "Atlas.md": {},
+      "Bolt.md": {
+        Parents: ["[[Atlas|Main assembly]]", "[[Keep]]"],
+        assemblies: ["[[Atlas]]"],
+        unrelated: ["[[Atlas]]"]
+      },
+      "Children.md": {
+        linkType: "lens",
+        properties: ["parents", "assemblies"],
+        writeProperty: "parents",
+        linkDiscoveryDirection: "incoming"
+      }
+    }, [lens("Atlas.md", "Bolt.md", children)]);
+
+    await f.host.cut(f.view);
+
+    expect(f.docs["Bolt.md"]).toEqual({
+      Parents: ["[[Keep]]"],
+      assemblies: [],
+      unrelated: ["[[Atlas]]"]
+    });
+    expect(f.docs["Atlas.md"]).toEqual({});
+    expect(f.docs["Children.md"].linkDiscoveryDirection).toBe("incoming");
+    expect(f.processFrontMatter).toHaveBeenCalledTimes(1);
+    expect(f.processFrontMatter.mock.calls[0]?.[0]).toBe(f.files.get("Bolt.md"));
+    expect(f.clipboard.match("[[Bolt]]")).toEqual(["Bolt.md"]);
+  });
+
   it("deduplicates actual same-key edits but keeps independent definitions and reports body and filter skips", async () => {
     const f = fixture({
       "B.md": { one: "[[C]]", two: ["[[C]]", "[[D]]"] }, "C.md": {},
@@ -223,6 +254,27 @@ describe("shared view and embed Cut host", () => {
     await f.host.cut(f.view);
     expect(f.docs["B.md"]).toEqual({ one: ["[[C]]"], rootNodes: [51, "[[D]]"] });
     expect(notices[0]).toMatch(/1 failed.*definition changed/);
+  });
+
+  it("revalidates an incoming Lens direction after publication before editing the member", async () => {
+    const children = definition("Children.md", ["parents"], "incoming", "lens");
+    const f = fixture({
+      "Atlas.md": {},
+      "Bolt.md": { parents: ["[[Atlas]]"] },
+      "Children.md": {
+        linkType: "lens", property: "parents",
+        writeProperty: "parents", linkDiscoveryDirection: "incoming"
+      }
+    }, [lens("Atlas.md", "Bolt.md", children)]);
+    f.write.mockImplementationOnce(async () => {
+      f.docs["Children.md"].linkDiscoveryDirection = "outgoing";
+    });
+
+    await f.host.cut(f.view);
+
+    expect(f.docs["Bolt.md"]).toEqual({ parents: ["[[Atlas]]"] });
+    expect(f.docs["Children.md"].linkDiscoveryDirection).toBe("outgoing");
+    expect(notices[0]).toMatch(/1 failed.*changed/);
   });
 
   it("does not edit or refresh after clipboard rejection", async () => {

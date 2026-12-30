@@ -1,3 +1,4 @@
+import { badgeIntent, type BadgeOutcome } from "../BadgeCommands";
 import type { BadgeId, NodeInstanceId } from "../graph-domain/graph-identifiers";
 import {
   createGraphBadgeRequest,
@@ -66,25 +67,17 @@ export interface GraphBadgeInteractionCommand {
  * Alt opens link input; Ctrl/Cmd without Shift expands a chain; all other
  * combinations toggle the badge, including Ctrl/Cmd+Shift.
  */
-export function resolveGraphBadgeAction(
-  modifiers: GraphBadgeModifierState
-): GraphBadgeAction {
-  if (modifiers.altKey) return "open-badge-input";
-  if ((modifiers.ctrlKey || modifiers.metaKey) && !modifiers.shiftKey) {
-    return "expand-badge-chain";
-  }
-  return "toggle-badge";
-}
+export const resolveGraphBadgeAction = badgeIntent;
 
 /** Temporary output boundary implemented by the active legacy engine. */
 export interface GraphBadgeCommandPort {
-  executeBadge(request: GraphBadgeRequest): void | Promise<void>;
+  executeBadge(request: GraphBadgeRequest): void | Promise<void | BadgeOutcome>;
 }
 
 export interface GraphBadgeCommandResult {
   handled: boolean;
   badgeId: BadgeId;
-  reason?: "badge-not-found" | "node-not-found" | "badge-port-unavailable";
+  reason?: "badge-not-found" | "node-not-found" | "badge-port-unavailable" | Exclude<BadgeOutcome, "handled">;
 }
 
 /**
@@ -310,7 +303,8 @@ export class GraphController {
     if (!request) {
       return { handled: false, badgeId: command.badgeId, reason: "node-not-found" };
     }
-    await port.executeBadge(request);
+    const outcome = await port.executeBadge(request);
+    if (outcome && outcome !== "handled") return { handled: false, badgeId: badge.id, reason: outcome };
 
     return { handled: true, badgeId: badge.id };
   }

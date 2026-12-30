@@ -1,5 +1,14 @@
 import type { LinkTypeId } from "./graph-identifiers";
 
+export const positionFields = ["linkForce", "linkDistance", "linkXAxis", "linkYAxis"] as const;
+export type PositionField = typeof positionFields[number];
+
+export function positionNumber(raw: unknown): number | undefined {
+  if (typeof raw !== "number" && (typeof raw !== "string" || !raw.trim())) return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 export type GraphDirectionPlacement = "right" | "left" | "up" | "down";
 
 export interface GraphForceLinkPolicy {
@@ -144,23 +153,20 @@ export function resolveGraphLinkPhysicsPolicy(
     return {
       mode: "direction",
       direction: normalizeDirection(definition.direction),
-      xSpacing: normalizeDirectionSpacing(definition.xSpacing),
-      ySpacing: normalizeDirectionSpacing(definition.ySpacing)
+      xSpacing: Math.abs(finiteOr(definition.xSpacing, 120)),
+      ySpacing: Math.abs(finiteOr(definition.ySpacing, 1))
     };
   }
 
-  return normalizeForceLinkPolicy({
-    preferredDistance: firstFinite(
-      definition?.preferredDistance,
-      sources.runtimeOverride?.preferredDistance,
-      defaultPolicy.preferredDistance
-    ),
-    strength: firstFinite(
-      definition?.strength,
-      sources.runtimeOverride?.strength,
-      defaultPolicy.strength
-    )
+  const fallback = normalizeForceLinkPolicy({
+    preferredDistance: finiteOr(sources.runtimeOverride?.preferredDistance, defaultPolicy.preferredDistance),
+    strength: finiteOr(sources.runtimeOverride?.strength, defaultPolicy.strength)
   });
+  return {
+    mode: "force",
+    preferredDistance: finiteOr(definition?.preferredDistance, fallback.preferredDistance),
+    strength: finiteOr(definition?.strength, fallback.strength)
+  };
 }
 
 function normalizeForceLinkPolicy(
@@ -186,15 +192,6 @@ function normalizeDirection(value: string | undefined): GraphDirectionPlacement 
   return normalized === "left" || normalized === "up" || normalized === "down"
     ? normalized
     : "right";
-}
-
-function normalizeDirectionSpacing(value: number | undefined): number {
-  if (!Number.isFinite(value)) return 120;
-  return Math.max(1, Math.abs(Number(value)) || 120);
-}
-
-function firstFinite(...values: Array<number | undefined>): number | undefined {
-  return values.find((value) => Number.isFinite(value));
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {

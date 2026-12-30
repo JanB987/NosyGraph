@@ -2,7 +2,6 @@
 // Canvas renderer and interaction layer for graph visualization.
 
 import type { GraphEdge, GraphNode } from "../core/types";
-import { debugLog } from "../debug";
 import type { GraphLinkDropIntentCore } from "../graph-core/graph-interactions";
 import { ForceLayout } from "./ForceLayout";
 import { ConnectionPreview } from "../components/ConnectionPreview";
@@ -233,12 +232,6 @@ export class GraphEngine {
   }
 
   setGraph(nodes: GraphNode[], edges: GraphEdge[]): void {
-    debugLog("GraphEngine.setGraph() received graph:", {
-      nodeCount: nodes.length,
-      edgeCount: edges.length,
-      sampleNodePaths: nodes.slice(0, 5).map((node) => node.path),
-    });
-
     const previousNodesById = new Map(this.nodes.map((node) => [node.id, node] as const));
     this.nodes = nodes.map((node) => {
       const previousNode = previousNodesById.get(node.id);
@@ -262,10 +255,6 @@ export class GraphEngine {
     );
     this.layout.initialize(this.nodes, this.canvas?.width, this.canvas?.height);
     this.settledFrameCount = 0;
-    debugLog("GraphEngine.setGraph() initialized layout:", {
-      nodeCount: this.nodes.length,
-      edgeCount: this.edges.length,
-    });
     this.requestAnimationLoop();
   }
 

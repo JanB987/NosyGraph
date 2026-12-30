@@ -4,7 +4,7 @@ import { TFile, type App } from "obsidian";
 const { notice } = vi.hoisted(() => ({ notice: vi.fn() }));
 
 vi.mock("obsidian", () => ({
-  FileView: class {}, Modal: class {}, Component: class {},
+  EditableFileView: class {}, FileView: class {}, Modal: class {}, Component: class {},
   TFile: class {}, TFolder: class {}, Menu: class {},
   parseYaml: (content: string) => JSON.parse(content),
   Notice: class { constructor(message: string) { notice(message); } }
@@ -14,6 +14,8 @@ import { BasesGraphView } from "./GraphView";
 import { O3GraphState } from "./O3GraphState";
 import { O3GraphDocumentStore } from "./O3GraphDocumentStore";
 import { GraphEngine } from "./GraphEngine";
+import { O3LinkType } from "./O3LinkType";
+import { DEFAULT_LINK_TYPE_PROPERTY_KEYS } from "./NoteTypePropertyKeys";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -215,6 +217,254 @@ describe("Lens open/close persistence ordering", () => {
       error.mockRestore();
     }
   });
+
+  it("keeps an explicitly closed Lens closed when the persisted state is read fresh", async () => {
+    const { view, reopened } = fixture(true);
+    await view.handleEmbeddedGraphExpansionChanged("A.md", "Lens.md", false);
+    expect(reopened().listExpandedEmbeddedGraphs()).toEqual([]);
+  });
+
+  it("preserves saved Lens state when its definition lookup temporarily fails during restore", async () => {
+    const { view } = fixture();
+    await view.handleEmbeddedGraphExpansionChanged(
+      "A.md", "Lens.md", true, undefined, undefined, [], "Types/Lens.md"
+    );
+    const savedBefore = JSON.stringify(view.graphState.toPersistedState());
+    view.engine.isEmbeddedGraphExpanded = vi.fn(() => false);
+    view.engine.getLensEmbeddedGraphDefinition = vi.fn(() => null);
+    view.engine.expandEmbeddedGraph = vi.fn();
+    view.debug = vi.fn();
+    await view.restoreEmbeddedGraphExpansions();
+    expect(view.engine.expandEmbeddedGraph).not.toHaveBeenCalled();
+    expect(JSON.stringify(view.graphState.toPersistedState())).toBe(savedBefore);
+    expect(view.graphState.listExpandedEmbeddedGraphs()[0]).toMatchObject({
+      linkTypeId: "Types/Lens.md", expanded: true
+    });
+  });
+
+  it.each([
+    ["incoming", false], ["incoming", true], ["outgoing", false], ["outgoing", true]
+  ] as const)(
+    "round-trips an open %s Lens (settled=%s) through save, unload, fresh read, and fresh restore",
+    async (direction, settleBeforeClose) => {
+      const graphFile = Object.assign(new TFile(), {
+        path: "Graph.md", name: "Graph.md", basename: "Graph", extension: "md"
+      });
+      const atlas = Object.assign(new TFile(), {
+        path: "Atlas.md", name: "Atlas.md", basename: "Atlas", extension: "md"
+      });
+      const bolt = Object.assign(new TFile(), {
+        path: "Bolt.md", name: "Bolt.md", basename: "Bolt", extension: "md"
+      });
+      const dodo = Object.assign(new TFile(), {
+        path: "Dodo.md", name: "Dodo.md", basename: "Dodo", extension: "md"
+      });
+      const cog = Object.assign(new TFile(), {
+        path: "Cog.md", name: "Cog.md", basename: "Cog", extension: "md"
+      });
+      const definitionFile = Object.assign(new TFile(), {
+        path: "Types/Children.md", name: "Children.md", basename: "Children", extension: "md"
+      });
+      const nestedDefinitionFile = Object.assign(new TFile(), {
+        path: "Types/Nested.md", name: "Nested.md", basename: "Nested", extension: "md"
+      });
+      const siblingDefinitionFile = Object.assign(new TFile(), {
+        path: "Types/Sibling.md", name: "Sibling.md", basename: "Sibling", extension: "md"
+      });
+      const files = new Map([
+        graphFile, atlas, bolt, dodo, cog, definitionFile, nestedDefinitionFile, siblingDefinitionFile
+      ].map((file) => [file.path, file]));
+      const frontmatter = new Map<string, Record<string, unknown>>([
+        [graphFile.path, { type: ["[[Graph Note]]"] }],
+        [atlas.path, direction === "outgoing" ? { parents: ["[[Bolt]]"] } : {}],
+        [bolt.path, { Parents: ["[[Atlas|Main]]"], assemblies: ["[[Atlas]]"] }],
+        [dodo.path, { mentors: ["[[Bolt]]"] }],
+        [cog.path, { siblings: ["[[Atlas]]"] }],
+        [definitionFile.path, {}],
+        [nestedDefinitionFile.path, {}],
+        [siblingDefinitionFile.path, {}]
+      ]);
+      const initial = new O3GraphState(graphFile);
+      initial.migrateToCurrentLayout([{
+        nodeId: atlas.path, path: atlas.path, x: 12, y: 18, pinned: false,
+        origin: { kind: "root" }, badges: {}
+      }]);
+      let markdown = `---\n${JSON.stringify(frontmatter.get(graphFile.path))}\n---\n# Graph\n\n` +
+        "```o3graph\n" + JSON.stringify(initial.toPersistedState()) + "\n```\nKeep this body.\n";
+      const app = {
+        vault: {
+          getAbstractFileByPath: (path: string) => files.get(path) ?? null,
+          getMarkdownFiles: () => [atlas, bolt, dodo, cog],
+          read: async () => markdown,
+          process: async (file: TFile, transform: (content: string) => string) => {
+            if (file.path !== graphFile.path) throw new Error(`Unexpected process for ${file.path}`);
+            markdown = transform(markdown);
+            return markdown;
+          }
+        },
+        metadataCache: {
+          getFileCache: (file: TFile) => ({
+            frontmatter: file.path === graphFile.path
+              ? JSON.parse(/^---\n([\s\S]*?)\n---/.exec(markdown)?.[1] ?? "{}") as Record<string, unknown>
+              : frontmatter.get(file.path) ?? {}
+          }),
+          getFirstLinkpathDest: (candidate: string) => [atlas, bolt, dodo, cog].find(
+            (file) => file.path === candidate || file.path === `${candidate}.md` || file.basename === candidate
+          ) ?? null
+        }
+      } as unknown as App;
+      const lensType = new O3LinkType(definitionFile, {
+        key: "children-lens", properties: ["parents", "assemblies"],
+        writeProperty: "parents", linkType: "lens", linkDiscoveryDirection: direction
+      }, {
+        ...DEFAULT_LINK_TYPE_PROPERTY_KEYS,
+        linkDiscoveryDirection: "linkDiscoveryDirection"
+      });
+      const propKeys = {
+        ...DEFAULT_LINK_TYPE_PROPERTY_KEYS,
+        linkDiscoveryDirection: "linkDiscoveryDirection"
+      };
+      const nestedLens = new O3LinkType(nestedDefinitionFile, {
+        key: "nested-lens", properties: ["mentors"], writeProperty: "mentors",
+        linkType: "lens", linkDiscoveryDirection: "incoming"
+      }, propKeys);
+      const siblingLens = new O3LinkType(siblingDefinitionFile, {
+        key: "sibling-lens", properties: ["siblings"], writeProperty: "siblings",
+        linkType: "lens", linkDiscoveryDirection: "incoming"
+      }, propKeys);
+      const settings = {
+        repulsionStrength: 1, centerStrength: 1, nodeRadius: 6, nodeConnectionSizeMultiplier: 0,
+        nearRestVelocityThreshold: 0.05, restVelocityThreshold: 0.02, textFadeThreshold: 0.5
+      };
+      const makeView = (state: O3GraphState, store: O3GraphDocumentStore) =>
+        Object.assign(Object.create(BasesGraphView.prototype), {
+          app, file: graphFile, graphState: state, graphDocumentStore: store,
+          embeddedGraphStates: new Map(), embeddedGraphDocumentStores: new Map(),
+          suppressEmbeddedGraphReloadUntil: new Map(), suppressGraphFileReloadUntil: 0,
+          isClosingOrUnloadingGraphView: false, isHydratingGraphRuntime: false,
+          embeddedGraphStateWriteQueue: Promise.resolve(),
+          groupingPersistTimer: null, pendingGroupingWrite: null,
+          reportedEphemeralLensOwners: new Set(),
+          noteTypeIdentifiers: { graph: { property: "type", value: "[[Graph Note]]" } },
+          metadataDebounceTimers: new Map(), resizeObserver: null,
+          viewportPersistTimer: null, badgeFarViewThresholdWriteTimer: null,
+          graphOpenRetryTimer: null, graphTruthReconciliationTimer: null,
+          viewContainer: { removeEventListener: vi.fn() },
+          cancelPendingViewportStateWrite: vi.fn(),
+          flushGroupingStateWrite: vi.fn(async () => {}),
+          stopGraphTabObserver: vi.fn()
+        });
+      const makeEngine = (view: BasesGraphView) => {
+        const engine = new GraphEngine({} as HTMLElement, app, {
+          initialSettings: settings,
+          getMembershipOwnerPath: () => graphFile.path,
+          onEmbeddedGraphExpansionChanged: (...args: unknown[]) => {
+            void (view as unknown as {
+              handleEmbeddedGraphExpansionChanged(...values: unknown[]): Promise<void>;
+            }).handleEmbeddedGraphExpansionChanged(...args);
+          }
+        });
+        Object.assign(engine, {
+          requestRender: vi.fn(), reheatSimulation: vi.fn(),
+          activeNodeBadgeLinkTypes: [lensType, nestedLens, siblingLens],
+          visibleNodeBadgeLinkTypes: [], visibleLinkTypes: new Set()
+        });
+        const anchor = {
+          id: atlas.path, sourcePath: atlas.path, label: "Atlas",
+          x: 12, y: 18, vx: 0, vy: 0, mass: 1, isBase: true, depth: 0
+        };
+        engine["nodeMap"].set(anchor.id, anchor);
+        engine["nodes"].push(anchor);
+        return { engine, anchor };
+      };
+
+      const store1 = new O3GraphDocumentStore(app, graphFile, {});
+      const state1 = await store1.readState({ cached: false });
+      const view1 = makeView(state1, store1);
+      const first = makeEngine(view1);
+      view1.engine = first.engine;
+      await first.engine["toggleLensLinkType"](first.anchor, lensType);
+      await first.engine["toggleLensLinkType"](first.anchor, siblingLens);
+      const opened = [...first.engine["embeddedGraphContainers"].values()]
+        .find((container) => container.linkTypeId === lensType.definitionId)!;
+      const boltNode = [...opened.memberIds]
+        .map((id) => first.engine["nodeMap"].get(id))
+        .find((node) => node?.sourcePath === bolt.path)!;
+      await first.engine["toggleLensLinkType"](boltNode!, nestedLens);
+      expect(first.engine["embeddedGraphContainers"].size).toBe(3);
+      const siblingOpened = [...first.engine["embeddedGraphContainers"].values()]
+        .find((container) => container.linkTypeId === siblingLens.definitionId)!;
+      const nestedOpened = [...first.engine["embeddedGraphContainers"].values()]
+        .find((container) => container.linkTypeId === nestedLens.definitionId)!;
+      expect(first.engine.applyEmbeddedGraphLensState(first.anchor.id, opened.graphPath, {
+        lensWidth: 333, lensHeight: 222, lensOffsetX: 44, lensOffsetY: 55,
+        lensUserPositioned: true, viewZoom: 1.25
+      })).toBe(true);
+      expect(first.engine.applyEmbeddedGraphLensState(first.anchor.id, siblingOpened.graphPath, {
+        lensWidth: 280, lensHeight: 190, lensOffsetX: -30, lensOffsetY: 70
+      })).toBe(true);
+      expect(first.engine.applyEmbeddedGraphLensState(boltNode!.id, nestedOpened.graphPath, {
+        lensWidth: 180, lensHeight: 140, lensOffsetX: 12, lensOffsetY: 9
+      })).toBe(true);
+      if (settleBeforeClose) {
+        await view1.embeddedGraphStateWriteQueue;
+        first.engine.refreshOpenLensDefinitions();
+        await view1.embeddedGraphStateWriteQueue;
+      }
+      await view1.onUnloadFile(graphFile);
+      await view1.onClose();
+      expect(markdown).toContain(lensType.definitionId);
+      expect(markdown.endsWith("Keep this body.\n")).toBe(true);
+      expect(markdown).toContain("```o3graph");
+
+      const store2 = new O3GraphDocumentStore(app, graphFile, {});
+      const state2 = await store2.readState({ cached: false });
+      state2.pruneToCorePaths([atlas.path]);
+      state2.migrateToCurrentLayout(state2.toRuntimeNodeSnapshots());
+      expect(state2.listExpandedEmbeddedGraphs()).toEqual([
+        expect.objectContaining({
+          originNodeId: atlas.path,
+          linkTypeId: lensType.definitionId, expanded: true
+        }),
+        expect.objectContaining({
+          originNodeId: atlas.path,
+          linkTypeId: siblingLens.definitionId, expanded: true
+        })
+      ]);
+      const view2 = makeView(state2, store2);
+      const second = makeEngine(view2);
+      view2.engine = second.engine;
+      await view2["restoreEmbeddedGraphExpansions"]();
+      expect(second.engine["embeddedGraphContainers"].size).toBe(3);
+      const restoredContainers = [...second.engine["embeddedGraphContainers"].values()];
+      const restored = restoredContainers.find((container) => container.linkTypeId === lensType.definitionId)!;
+      expect(restored).toMatchObject({
+        origin: atlas.path, linkTypeId: lensType.definitionId,
+        persistenceOwnerPath: graphFile.path,
+        lensWidth: 333, lensHeight: 222, lensOffsetX: 44, lensOffsetY: 55,
+        lensUserPositioned: true, viewZoom: 1.25
+      });
+      expect(second.engine.getEmbeddedGraphSnapshotsForInstance(restored!.key)
+        .map(({ path }) => path)).toEqual([bolt.path]);
+      const restoredSibling = restoredContainers.find(
+        (container) => container.linkTypeId === siblingLens.definitionId
+      )!;
+      expect(restoredSibling).toMatchObject({
+        origin: atlas.path, lensWidth: 280, lensHeight: 190, lensOffsetX: -30, lensOffsetY: 70
+      });
+      expect(second.engine.getEmbeddedGraphSnapshotsForInstance(restoredSibling.key)
+        .map(({ path }) => path)).toEqual([cog.path]);
+      const restoredNested = restoredContainers.find(
+        (container) => container.linkTypeId === nestedLens.definitionId
+      )!;
+      expect(restoredNested).toMatchObject({
+        originSourcePath: bolt.path, lensWidth: 180, lensHeight: 140,
+        lensOffsetX: 12, lensOffsetY: 9
+      });
+      expect(second.engine.getEmbeddedGraphSnapshotsForInstance(restoredNested.key)
+        .map(({ path }) => path)).toEqual([dodo.path]);
+    }
+  );
 });
 
 describe("Cut snapshot persistence", () => {

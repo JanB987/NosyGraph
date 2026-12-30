@@ -42,7 +42,7 @@ function fixture() {
   } as unknown as App;
   const config = {
     graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
-    defaultRootNodeProperties: [] as string[],
+    defaultRootNodeProperties: ["rootNodes"] as string[],
     linkTypePropertyKeys: DEFAULT_LINK_TYPE_PROPERTY_KEYS
   };
   return { owner, member, added, definition, app, config, files, frontmatters, process, generate };
@@ -53,7 +53,8 @@ describe("badge membership destinations", () => {
     const f = fixture();
     const planner = planGraphBadgeMembership(f.app, {
       kind: "lens", ownerPath: f.owner.path, referencePath: f.member.path, instanceId: "nested",
-      definitionId: f.definition.path, readProperties: ["scope", "deliverables"], provenance: ["scope"]
+      definitionId: f.definition.path, readProperties: ["scope", "deliverables"], provenance: ["scope"],
+      discoveryDirection: "outgoing"
     }, () => f.config);
     expect(planner.destinations()).toEqual([{
       ownerPath: f.owner.path, referencePath: f.member.path, property: "scope", lensDefinitionId: f.definition.path
@@ -77,6 +78,7 @@ describe("badge membership destinations", () => {
     const f = fixture();
     const reference = "[B](./B.md)";
     f.config.graphPropertyKeys = { ...f.config.graphPropertyKeys, rootNodes: "mapped" };
+    f.config.defaultRootNodeProperties = ["mapped", "rootNodes"];
     f.frontmatters.set(f.owner.path, { Mapped: reference, RootNodes: reference, Scope: reference, "None-type links": reference });
     const planner = planGraphBadgeMembership(f.app, { kind: "note", ownerPath: f.owner.path, referencePath: f.member.path }, () => f.config);
     expect(planner.destinations().map(({ property }) => property)).toEqual(["Mapped", "RootNodes"]);
@@ -99,5 +101,74 @@ describe("badge membership destinations", () => {
     await expect(planner.append(destination, [entry])).resolves.toMatchObject({ changedFilePaths: [], items: [{ status: "stale" }] });
     expect(f.process).toHaveBeenCalledOnce();
     expect(f.generate).not.toHaveBeenCalled();
+  });
+
+  it("adds incoming Lens siblings to each new member and never rewrites the enclosing source", async () => {
+    const f = fixture();
+    f.frontmatters.set(f.definition.path, {
+      linkType: "lens",
+      properties: ["scope", "deliverables"],
+      writeProperty: "deliverables",
+      [DEFAULT_LINK_TYPE_PROPERTY_KEYS.linkDiscoveryDirection]: "incoming"
+    });
+    f.frontmatters.set(f.member.path, {
+      Scope: ["[[Project/A]]", "[[Other]]"],
+      deliverables: ["[[Project/A]]"],
+      unrelated: ["[[Project/A]]"]
+    });
+    const context = {
+      kind: "lens" as const, ownerPath: f.owner.path, referencePath: f.member.path,
+      instanceId: "nested", definitionId: f.definition.path,
+      readProperties: ["scope", "deliverables"], provenance: ["deliverables"],
+      discoveryDirection: "incoming" as const
+    };
+    const planner = planGraphBadgeMembership(f.app, context, () => f.config);
+    const destinations = planner.destinations();
+    expect(destinations).toEqual([
+      {
+        ownerPath: f.owner.path, referencePath: f.member.path, property: "deliverables",
+        direction: "incoming", lensDefinitionId: f.definition.path
+      },
+      {
+        ownerPath: f.owner.path, referencePath: f.member.path, property: "Scope",
+        direction: "incoming", lensDefinitionId: f.definition.path
+      }
+    ]);
+    const entry = { path: f.added.path, file: f.added };
+    const ownerBefore = { ...f.frontmatters.get(f.owner.path) };
+    f.frontmatters.set(f.added.path, { Deliverables: ["[[Other]]"] });
+    await expect(planner.append(destinations[0]!, [entry, entry])).resolves.toMatchObject({
+      changedFilePaths: [f.added.path],
+      items: [{ path: f.added.path, status: "added" }]
+    });
+    expect(f.frontmatters.get(f.added.path)).toEqual({
+      Deliverables: ["[[Other]]", "[A](./A.md)"]
+    });
+    expect(f.frontmatters.get(f.member.path)).toEqual({
+      Scope: ["[[Project/A]]", "[[Other]]"], deliverables: ["[[Project/A]]"], unrelated: ["[[Project/A]]"]
+    });
+    expect(f.frontmatters.get(f.owner.path)).toEqual(ownerBefore);
+
+    f.frontmatters.set(f.member.path, { deliverables: ["[[Other]]"] });
+    await expect(planner.append(destinations[0]!, [entry])).resolves.toMatchObject({
+      changedFilePaths: [],
+      items: [{ path: f.added.path, status: "stale" }]
+    });
+  });
+
+  it("does not guess an incoming or outgoing membership property for a both-direction Lens", () => {
+    const f = fixture();
+    f.frontmatters.set(f.definition.path, {
+      linkType: "lens",
+      properties: ["scope", "deliverables"],
+      [DEFAULT_LINK_TYPE_PROPERTY_KEYS.linkDiscoveryDirection]: "both"
+    });
+    const planner = planGraphBadgeMembership(f.app, {
+      kind: "lens", ownerPath: f.owner.path, referencePath: f.member.path,
+      instanceId: "nested", definitionId: f.definition.path,
+      readProperties: ["scope", "deliverables"], provenance: ["scope"],
+      discoveryDirection: "both"
+    }, () => f.config);
+    expect(planner.destinations()).toEqual([]);
   });
 });

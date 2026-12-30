@@ -3,3 +3,4 @@ Bases - Graph-View/
 data.json
 *.map
 .DS_Store
+/.*-backup/

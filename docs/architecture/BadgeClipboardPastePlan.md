@@ -171,7 +171,7 @@ Official sources checked 2026-11-19: [Models](https://learn.chatgpt.com/docs/mod
 
 ## Ready-to-paste implementation prompt
 
-> Implement the feature described in `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\BadgeClipboardPastePlan.md`. Read the full plan and applicable repository instructions first, then inspect the touched source. The Cut feature is already implemented and user-tested successfully; preserve it.
+> Implement the feature described in `docs/architecture/BadgeClipboardPastePlan.md`. Read the full plan and applicable repository instructions first, then inspect the touched source. The Cut feature is already implemented and user-tested successfully; preserve it.
 >
 > Add clipboard note-link batches to the existing Alt-click badge input, with read-only preview and Enter/Add submission. Follow existing badge direction semantics, including incoming reverse writes. Reuse Copy/Cut clipboard identities and the existing add-only writer, supply complete definition/read/write metadata, and support force/direction/parent/lens through one property-write contract. Preserve ordinary search/create, current body/property/frontmatter paste, unrelated note content, and graph layout. Clipboard batches must not trigger the existing secondary graph-root additions.
 >

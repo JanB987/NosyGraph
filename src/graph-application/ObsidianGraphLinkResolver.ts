@@ -153,7 +153,7 @@ export class ObsidianGraphLinkResolver {
     this.indexIncomingLinksForFile(file);
   }
 
-  private resolveGraphLinkTarget(rawLinkText: string, sourcePath: string): ObsidianGraphLinkTarget | null {
+  resolveGraphLinkTarget(rawLinkText: string, sourcePath: string): ObsidianGraphLinkTarget | null {
     const linkText = String(rawLinkText ?? "").trim();
     if (!linkText || /^(?:[a-z]+:)?\/\//i.test(linkText)) return null;
     const withoutAlias = linkText.split("|")[0]?.trim() ?? linkText;
@@ -191,6 +191,14 @@ export class ObsidianGraphLinkResolver {
         }
         for (const target of targets) primaryTargets.add(target);
       }
+    }
+  }
+
+  registerGroupFields(fields: string[]) {
+    for (const key of fields) {
+      const property = this.normalizeProperty(key);
+      if (!this.incomingIndexProperties.has(property)) this.incomingLinkIndexReady = false;
+      this.incomingIndexProperties.add(property);
     }
   }
 

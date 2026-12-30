@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TFile, TFolder } from "obsidian";
 
 vi.mock("obsidian", () => ({
-  TFile: class {}, TFolder: class {}, Plugin: class {}, PluginSettingTab: class {},
+  EditableFileView: class {}, FileView: class {}, stringifyYaml: JSON.stringify, TFile: class {}, TFolder: class {}, Plugin: class {}, PluginSettingTab: class {},
   MarkdownRenderChild: class {}, MarkdownView: class {}, WorkspaceLeaf: class {}, FuzzySuggestModal: class {}, Modal: class {},
   Notice: class { constructor(message: string) { notices(message); } },
   parseYaml: (value: string) => JSON.parse(value), normalizePath: (path: string) => path
@@ -59,10 +59,13 @@ describe("graph note template creation", () => {
   it("uses the built-in note without Templater when no template is selected", async () => {
     const f = fixture();
     f.plugin.settings.graphNoteTemplatePath = "";
+    f.plugin.settings.defaultRootNodeProperties = ["parts"];
     f.plugin.settings.graphPropertyKeys = { rootNodes: "rootNodes", activeLinkTypes: "activeLinkTypes", visibleLinkTypeLineStyle: "visibleLinkTypeLineStyle", discoveredLinkLineStyle: "discoveredLinkLineStyle", autoExpandDroppedLinkTypes: "autoExpandDroppedLinkTypes", graphForceGravity: "graphForceGravity", graphForceRepellent: "graphForceRepellent", graphNodeSize: "graphNodeSize", graphNodeConnectionSizeMultiplier: "graphNodeConnectionSizeMultiplier", graphVelocityNearRestThreshold: "graphVelocityNearRestThreshold", graphVelocityRestThreshold: "graphVelocityRestThreshold", showNodeIcons: "showNodeIcons" };
     f.vault.create.mockResolvedValue(f.file as never);
     await f.plugin.createNewGraphNoteFromTemplate();
     expect(f.vault.create).toHaveBeenCalledWith("Graph Note.md", expect.stringContaining("# Graph Note"));
+    expect(f.vault.create).toHaveBeenCalledWith("Graph Note.md", expect.not.stringContaining("rootNodes:"));
+    expect(f.vault.create).toHaveBeenCalledWith("Graph Note.md", expect.not.stringContaining("activeLinkTypes:"));
     expect(f.create).not.toHaveBeenCalled();
     expect(f.plugin.openFileInGraphView).toHaveBeenCalledWith(f.file, expect.anything());
   });
@@ -74,6 +77,42 @@ describe("graph note template creation", () => {
     expect(f.content()).toBe("---\ntype: \"graph\"\n---\n# Template\n");
     expect(f.vault.create).not.toHaveBeenCalled();
   });
+  it("V4c.2 appends a tag once while retaining other template data", async () => {
+    const f = fixture('---\n{"Tags":"keep","other":42}\n---\nBody');
+    f.plugin.settings.noteTypeIdentifiers.graph = { mode: "tag", property: "tags", value: "object/graph" };
+    await f.plugin.createNewGraphNoteFromTemplate();
+    expect(f.content()).toBe('---\n{"Tags":["keep","object/graph"],"other":42}\n---\nBody');
+  });
+
+  it("V4c.2 distinguishes a fresh install from an upgrade and refreshes both views", async () => {
+    const plugin = Object.assign(Object.create(Plugin.prototype), {
+      settings: {}, settingsWriteQueue: Promise.resolve(), loadData: vi.fn(async () => null), saveData: vi.fn(),
+      configureDefaultLenses: vi.fn(), app: { workspace: { getLeavesOfType: vi.fn(() => []) } }
+    });
+    await plugin.loadPluginSettings();
+    expect(plugin.settings.noteTypeIdentifiers.graph.value).toBe("object/graph");
+    await plugin.savePluginSettings();
+    plugin.loadData.mockResolvedValue(plugin.saveData.mock.calls[0][0]);
+    await plugin.loadPluginSettings();
+    expect(plugin.settings.noteTypeIdentifiers.group.mode).toBe("tag");
+    plugin.loadData.mockResolvedValue({});
+    await plugin.loadPluginSettings();
+    expect(plugin.settings.noteTypeIdentifiers.schedule.property).toBe("o3Schedule");
+    plugin.markdownOptions = new Map();
+    plugin.markdownGraphSwitchActions = new Map();
+    plugin.applyNoteTypeIdentifiersToOpenViews();
+    expect(plugin.app.workspace.getLeavesOfType.mock.calls).toEqual([["markdown"], ["nosygraph-gantt"], ["graph"]]);
+  });
+
+  it("V4c.2 creates a qualified link alongside unrelated template types", async () => {
+    const f = fixture('---\n{"type":["[[Keep]]"]}\n---\nBody');
+    f.plugin.settings.noteTypeIdentifiers.graph = { mode: "link", property: "type", value: "[[Graph]]" };
+    Object.assign(f.app, { metadataCache: { getFirstLinkpathDest: (path: string, from: string) =>
+      ({ extension: "md", path: path === "Keep" ? "Keep.md" : from ? "Moved/Graph.md" : "Types/Graph.md" }) } });
+    await f.plugin.createNewGraphNoteFromTemplate();
+    expect(f.content()).toBe('---\n{"type":["[[Keep]]","[[Types/Graph]]"]}\n---\nBody');
+  });
+
   it("preserves matching properties and template content", async () => {
     const text = '---\n{"Type":["graph", "other"],"title":"hello"}\n---\n# Body\n```o3graph\n{}\n```';
     const f = fixture(text);
@@ -134,4 +173,49 @@ it("loads, saves and moves selected-notes panel widths in plugin settings", asyn
     graphNoteTemplatePath: "Moved Graphs/Template.md",
     graphTabPanelWidths: { "Moved Graphs/A.md": 350, "B.md": 1200 }
   }));
+});
+
+describe.each([
+  {
+    raw: null,
+    expected: ["rootNodes"],
+  },
+  {
+    raw: {},
+    expected: ["rootNodes"],
+  },
+  {
+    raw: { graphPropertyKeys: { rootNodes: "Items" } },
+    expected: ["Items", "rootNodes"],
+  },
+  {
+    raw: { defaultRootNodeProperties: ["parts", "None-type links"], rootDefaultsInitialized: true },
+    expected: ["parts", "None-type links"],
+  },
+  {
+    raw: { defaultRootNodeProperties: [], rootDefaultsInitialized: true },
+    expected: [],
+  },
+])("loadPluginSettings root defaults", ({ raw, expected }) => {
+  it("normalizes root defaults", async () => {
+    const { plugin } = fixture();
+    (plugin as any).loadData = vi.fn(async () => raw);
+    (plugin as any).saveData = vi.fn();
+    await (plugin as any).loadPluginSettings();
+    expect(plugin.settings.defaultRootNodeProperties).toEqual(expected);
+    expect(plugin.settings.rootDefaultsInitialized).toBe(true);
+    expect((plugin as any).saveData).not.toHaveBeenCalled();
+  });
+});
+
+it("defaults empty persisted defaultRootNodeProperties to rootNodes and preserves non-empty values", async () => {
+  const { plugin } = fixture();
+  plugin.loadData = vi.fn(async () => ({ defaultRootNodeProperties: [] }));
+  await plugin.loadPluginSettings();
+  expect(plugin.settings.defaultRootNodeProperties).toEqual(["rootNodes"]);
+  plugin.settings.defaultRootNodeProperties = [];
+  const saved = structuredClone(plugin.settings);
+  plugin.loadData = vi.fn(async () => saved);
+  await plugin.loadPluginSettings();
+  expect(plugin.settings.defaultRootNodeProperties).toEqual([]);
 });

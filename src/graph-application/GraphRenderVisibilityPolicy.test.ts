@@ -82,7 +82,7 @@ describe("GraphRenderVisibilityPolicy", () => {
     })).toBe(false);
   });
 
-  it("shows eligible Lens badges on unselected nodes without exposing ordinary badges", () => {
+  it("hides populated badges on unselected nodes", () => {
     const base = {
       marqueeSelectionActive: false,
       dragging: false,
@@ -92,7 +92,7 @@ describe("GraphRenderVisibilityPolicy", () => {
       dragRevealTarget: false,
       hasRelationships: true
     };
-    expect(policy.shouldShowBadge({ ...base, semantic: "lens" })).toBe(true);
+    expect(policy.shouldShowBadge({ ...base, semantic: "lens" })).toBe(false);
     expect(policy.shouldShowBadge({ ...base, semantic: "link" })).toBe(false);
     expect(policy.shouldShowBadge({ ...base, semantic: "parent" })).toBe(false);
   });
@@ -126,4 +126,20 @@ describe("GraphRenderVisibilityPolicy", () => {
       parentSemantic: false
     })).toBe(2);
   });
+});
+
+it("reveals all project types only on selection or show-all", () => {
+  const policy = new GraphRenderVisibilityPolicy();
+  for (const semantic of ["link", "lens", "parent"] as const) {
+    const input = { semantic, project: true, marqueeSelectionActive: false, dragging: false,
+      draggedNode: false, selected: false, showAll: false, dragRevealTarget: false, hasRelationships: false };
+    expect(policy.shouldShowNodeBadges(input)).toBe(false);
+    expect(policy.shouldShowBadge(input)).toBe(false);
+    expect(policy.shouldShowBadge({ ...input, dragging: true, dragRevealTarget: true })).toBe(false);
+    expect(policy.shouldShowBadge({ ...input, selected: true })).toBe(true);
+    expect(policy.shouldShowBadge({ ...input, showAll: true })).toBe(true);
+    expect(policy.shouldShowBadge({ ...input, project: false })).toBe(false);
+    expect(policy.shouldShowBadge({ ...input, marqueeSelectionActive: true })).toBe(false);
+    expect(policy.shouldShowBadge({ ...input, dragging: true, draggedNode: true })).toBe(false);
+  }
 });

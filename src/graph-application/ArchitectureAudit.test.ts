@@ -57,6 +57,15 @@ const forbidden = ["obsidian", "GraphEngine", "HTMLElement", "HTMLCanvasElement"
     expect(ARCHITECTURE_VALIDATION_SCOPE.completeBundleValidation).toBe("npm run build");
     expect(readSource("docs/architecture/ArchitectureAudit.md")).toContain("Full-tree strict typecheck");
   });
+  it("checks all plugin sources and tests with strict TypeScript by default", () => {
+    const config = JSON.parse(readSource("tsconfig.json"));
+    expect(config.compilerOptions.strict).toBe(true);
+    expect(config.include).toEqual(["src"]);
+    expect(config.exclude ?? []).toEqual([]);
+    const { scripts } = JSON.parse(readSource("package.json"));
+    expect(scripts.typecheck).toBe("tsc --noEmit -p tsconfig.json");
+    expect(scripts["typecheck:architecture"]).toBe("tsc -p " + ARCHITECTURE_VALIDATION_SCOPE.typecheckConfig);
+  });
   it("keeps the live composition claim explicit", () => {
     expect(readSource("src/GraphView.ts")).toContain("new GraphEngine(");
     expect(readSource("docs/architecture/GraphView.md")).toContain("still constructs");

@@ -283,7 +283,7 @@ export class GraphTabMarkdownView extends MarkdownView {
   private savePanelWidth(path: string, width: number): void {
     this.applyPanelWidth(width);
     void this.panelWidths.save(path, width).catch(error => {
-      console.error("[NosyGraph] Could not save selected-notes width", error);
+      console.error("[NosyGraph] Could not save selected-notes width");
       new Notice("Could not save the selected-notes width.");
     });
   }

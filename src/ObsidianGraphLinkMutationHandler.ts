@@ -2,14 +2,67 @@
 import { TFile, type App } from "obsidian";
 import { getGraphMarkdownFile, graphPropertyContainsNote } from "./ObsidianGraphNoteLinkPaste";
 import { queueGraphDocumentMutation } from "./GraphDocumentMutationQueue";
+import { parseNoteLinkPaste } from "./graph-application/GraphNoteLinkPaste";
 import type {
   GraphLinkBadgeDropMutationRequest, GraphLinkBadgeDropMutationResult, GraphLinkMutationNodeRef
 } from "./graph-application/GraphLinkMutation";
 
+type BadgeTogglePlan =
+  | { kind: "ambiguous" }
+  | { kind: "remove"; updates: Array<{ key: string; remaining: unknown[] }> }
+  | { kind: "add"; propertyKey: string };
+
+type BadgeAddPlan =
+  | { kind: "ambiguous" }
+  | { kind: "already-present" }
+  | { kind: "add"; propertyKey: string };
+
 export class ObsidianGraphLinkMutationHandler {
   constructor(private readonly app: App) {}
 
+  // Snapshot the unique standalone token when the edge is rendered. Re-read the
+  // live array in the queue so edits to neighbouring entries survive.
+  connectionRemoval(owner: TFile, linked: TFile, property: string, current: () => boolean,
+    prepare?: () => Promise<void>) {
+    const path = owner.path, other = linked.path;
+    const inspect = (fm: Record<string, unknown>) => {
+      const scope = this.frontmatterPropertyScope(fm, [property]);
+      if (scope.collision || scope.keys.length !== 1) return;
+      const key = scope.keys[0], value = fm[key];
+      const entries = Array.isArray(value) ? value : [value];
+      const matches = entries.filter(item => graphPropertyContainsNote(this.app, item, other, path));
+      if (matches.length !== 1 || !this.isSafeStandaloneReference(matches[0])) return;
+      return { key, token: matches[0], remaining: entries.filter(item => item !== matches[0]) };
+    };
+    const expected = inspect(this.app.metadataCache.getFileCache(owner)?.frontmatter ?? {});
+    const valid = () => current() && owner.path === path && linked.path === other
+      && getGraphMarkdownFile(this.app, path) === owner && getGraphMarkdownFile(this.app, other) === linked;
+    return async () => {
+      if (!expected || !valid()) return false;
+      let removed = false;
+      await queueGraphDocumentMutation(this.app, path, async () => {
+        await prepare?.();
+        if (!valid()) return;
+        await this.app.fileManager.processFrontMatter(owner, fm => {
+          if (!valid()) return;
+          const live = inspect(fm);
+          if (!live || live.key !== expected.key || live.token !== expected.token) return;
+          this.applyBadgeRemoval(fm, [live]);
+          removed = true;
+        });
+      });
+      return removed;
+    };
+  }
+
   async applyBadgeDrop(request: GraphLinkBadgeDropMutationRequest): Promise<GraphLinkBadgeDropMutationResult> {
+    if (request.lensBody) {
+      if (request.semantic !== "lens" || !request.definitionId || !request.isCurrent
+        || !["incoming", "outgoing"].includes(request.discoveryDirection)) {
+        return { added: [], removed: [], skipped: request.sources.map(s => s.path) };
+      }
+      return this.applyBadgeLinkAdd(request);
+    }
     return this.applyBadgeLinkToggle(request);
   }
 
@@ -19,6 +72,10 @@ export class ObsidianGraphLinkMutationHandler {
     >> = {
       added: [], removed: [], skipped: [], alreadyPresent: [], changedFilePaths: [], failed: [], origin: request.origin
     };
+    if (this.isUnsupportedLensDirection(request)) {
+      result.skipped.push(...request.sources.map(({ path }) => path));
+      return result;
+    }
     const incoming = request.discoveryDirection === "incoming";
     const property = request.property.trim();
     const target = getGraphMarkdownFile(this.app, request.target.path);
@@ -43,17 +100,43 @@ export class ObsidianGraphLinkMutationHandler {
       const skipped: string[] = [];
       try {
         await queueGraphDocumentMutation(this.app, filePath, async () => {
-          const identitiesMatch = () => getGraphMarkdownFile(this.app, targetPath) === target
+          if (request.lensBody) await request.prepareValidation?.();
+          const identitiesMatch = () => (!request.lensBody || request.isCurrent?.())
+            && getGraphMarkdownFile(this.app, targetPath) === target
             && getGraphMarkdownFile(this.app, filePath) === file;
           if (!identitiesMatch()) {
+            if (request.lensBody) {
+              skipped.push(...entries.map(entry => entry.path));
+              return;
+            }
             throw new Error("The destination note changed. Paste again to review it.");
+          }
+          if (request.lensBody) {
+            const cached = this.app.metadataCache.getFileCache(file)?.frontmatter ?? {};
+            const cachedPlans = entries.map(entry =>
+              this.planBadgeAdd(cached, readProperties, incoming ? targetPath : entry.path, filePath, property)
+                .kind);
+            if (!cachedPlans.includes("add")) {
+              entries.forEach((entry, i) => {
+                (cachedPlans[i] === "already-present" ? alreadyPresent : skipped).push(entry.path);
+              });
+              return;
+            }
           }
           await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
             added.length = alreadyPresent.length = skipped.length = 0;
             if (!identitiesMatch()) {
+              if (request.lensBody) {
+                skipped.push(...entries.map(entry => entry.path));
+                return;
+              }
               throw new Error("The destination note changed. Paste again to review it.");
             }
-            const key = this.findFrontmatterPropertyKey(frontmatter, property) ?? property;
+            const scope = this.frontmatterPropertyScope(frontmatter, readProperties);
+            if (scope.collision) {
+              skipped.push(...entries.map((entry) => entry.path));
+              return;
+            }
             const references: string[] = [];
             for (const entry of entries) {
               if (getGraphMarkdownFile(this.app, entry.path) !== entry.file) {
@@ -62,7 +145,14 @@ export class ObsidianGraphLinkMutationHandler {
               }
               const referenceFile = incoming ? target : entry.file;
               const referencePath = incoming ? targetPath : entry.path;
-              if (this.findMatchingPropertyKeys(frontmatter, readProperties, referencePath, filePath).length) {
+              const plan = this.planBadgeAdd(
+                frontmatter, readProperties, referencePath, filePath, property
+              );
+              if (plan.kind === "ambiguous") {
+                skipped.push(entry.path);
+                continue;
+              }
+              if (plan.kind === "already-present") {
                 alreadyPresent.push(entry.path);
                 continue;
               }
@@ -70,6 +160,7 @@ export class ObsidianGraphLinkMutationHandler {
               added.push(entry.path);
             }
             if (references.length) {
+              const key = this.findFrontmatterPropertyKey(frontmatter, property) ?? property;
               this.appendFrontmatterLinks(frontmatter, key, references, request.origin === "clipboard-batch");
             }
           });
@@ -82,7 +173,8 @@ export class ObsidianGraphLinkMutationHandler {
       }
       result.added.push(...added);
       result.alreadyPresent.push(...alreadyPresent);
-      result.skipped.push(...skipped, ...alreadyPresent);
+      result.skipped.push(...skipped);
+      if (!request.lensBody) result.skipped.push(...alreadyPresent);
       if (added.length) result.changedFilePaths.push(filePath);
     };
     if (incoming) {
@@ -99,6 +191,9 @@ export class ObsidianGraphLinkMutationHandler {
   private async applyBadgeLinkToggle(
     request: GraphLinkBadgeDropMutationRequest
   ): Promise<GraphLinkBadgeDropMutationResult> {
+    if (this.isUnsupportedLensDirection(request)) {
+      return { added: [], removed: [], skipped: request.sources.map((source) => source.path) };
+    }
     if (request.discoveryDirection === "incoming") {
       return this.applyIncomingBadgeLinkToggle(request);
     }
@@ -114,41 +209,67 @@ export class ObsidianGraphLinkMutationHandler {
     if (uniqueSources.length === 0) {
       return result;
     }
+    const sources = uniqueSources.flatMap((source) => {
+      const file = this.resolveFile(source.path);
+      if (!file) {
+        result.skipped.push(source.path);
+        return [];
+      }
+      return [{ path: source.path, file }];
+    });
+    if (sources.length === 0) return result;
 
-    await this.app.fileManager.processFrontMatter(targetFile, (frontmatter) => {
-      const propertyKey = this.findFrontmatterPropertyKey(frontmatter, property) ?? property;
-      for (const source of uniqueSources) {
-        const sourceFile = this.resolveFile(source.path);
-        if (!sourceFile) {
-          result.skipped.push(source.path);
-          continue;
+    await queueGraphDocumentMutation(this.app, targetFile.path, async () => {
+      await request.prepareValidation?.();
+      const identitiesMatch = () => (request.isCurrent?.() ?? true) && getGraphMarkdownFile(this.app, targetFile.path) === targetFile;
+      if (!identitiesMatch()) {
+        result.skipped.push(...sources.map((source) => source.path));
+        return;
+      }
+      await this.app.fileManager.processFrontMatter(targetFile, (frontmatter) => {
+        if (!identitiesMatch()) {
+          result.skipped.push(...sources.map((source) => source.path));
+          return;
         }
-
-        const readProperties = this.getReadProperties(request);
-        const matchingPropertyKeys = request.semantic === "lens"
-          ? this.findMatchingPropertyKeys(frontmatter, readProperties, sourceFile.path, targetFile.path)
-          : (this.frontmatterValueContainsLink(frontmatter[propertyKey], sourceFile.path, targetFile.path)
-            ? [propertyKey]
-            : []);
-        const exists = matchingPropertyKeys.length > 0;
-        if (exists) {
-          for (const matchingPropertyKey of matchingPropertyKeys) {
-            this.removeFrontmatterLinkValue(frontmatter, matchingPropertyKey, sourceFile.path, targetFile.path);
+        const active = sources.filter((source) => {
+          if (getGraphMarkdownFile(this.app, source.path) !== source.file) {
+            result.skipped.push(source.path);
+            return false;
           }
-          result.removed.push(sourceFile.path);
-        } else {
+          return true;
+        });
+        const plans = active.map((source) => ({
+          source,
+          plan: this.planBadgeToggle(frontmatter, request, source.file.path, targetFile.path, property)
+        }));
+        if (plans.some(({ plan }) => plan.kind === "ambiguous")) {
+          result.skipped.push(...plans.map(({ source }) => source.path));
+          return;
+        }
+        for (const { source, plan } of plans) {
+          if (plan.kind !== "remove") continue;
+          // Earlier removals may have shortened the same array since preflight.
+          const live = this.planBadgeToggle(frontmatter, request, source.file.path, targetFile.path, property);
+          if (live.kind !== "remove") {
+            result.skipped.push(source.path);
+            continue;
+          }
+          this.applyBadgeRemoval(frontmatter, live.updates);
+          result.removed.push(source.path);
+        }
+        for (const { source, plan } of plans) {
+          if (plan.kind !== "add") continue;
           this.addFrontmatterLinkValue(
             frontmatter,
-            propertyKey,
-            this.toMarkdownLinkReference(sourceFile, targetFile.path),
-            sourceFile.path,
+            plan.propertyKey,
+            this.toMarkdownLinkReference(source.file, targetFile.path),
+            source.file.path,
             targetFile.path
           );
-          result.added.push(sourceFile.path);
+          result.added.push(source.path);
         }
-      }
+      });
     });
-
     return result;
   }
 
@@ -170,23 +291,41 @@ export class ObsidianGraphLinkMutationHandler {
         continue;
       }
 
-      await this.app.fileManager.processFrontMatter(childFile, (frontmatter) => {
-        const propertyKey = this.findFrontmatterPropertyKey(frontmatter, property) ?? property;
-        const exists = this.frontmatterValueContainsLink(frontmatter[propertyKey], parentFile.path, childFile.path);
-        if (exists) {
-          this.removeFrontmatterLinkValue(frontmatter, propertyKey, parentFile.path, childFile.path);
-          result.removed.push(child.path);
+      await queueGraphDocumentMutation(this.app, childFile.path, async () => {
+        await request.prepareValidation?.();
+        const identitiesMatch = () => (request.isCurrent?.() ?? true) && getGraphMarkdownFile(this.app, parentFile.path) === parentFile
+          && getGraphMarkdownFile(this.app, childFile.path) === childFile;
+        if (!identitiesMatch()) {
+          result.skipped.push(child.path);
           return;
         }
+        await this.app.fileManager.processFrontMatter(childFile, (frontmatter) => {
+          if (!identitiesMatch()) {
+            result.skipped.push(child.path);
+            return;
+          }
+          const plan = this.planBadgeToggle(
+            frontmatter, request, parentFile.path, childFile.path, property
+          );
+          if (plan.kind === "ambiguous") {
+            result.skipped.push(child.path);
+            return;
+          }
+          if (plan.kind === "remove") {
+            this.applyBadgeRemoval(frontmatter, plan.updates);
+            result.removed.push(child.path);
+            return;
+          }
 
-        this.addFrontmatterLinkValue(
-          frontmatter,
-          propertyKey,
-          this.toMarkdownLinkReference(parentFile, childFile.path),
-          parentFile.path,
-          childFile.path
-        );
-        result.added.push(child.path);
+          this.addFrontmatterLinkValue(
+            frontmatter,
+            plan.propertyKey,
+            this.toMarkdownLinkReference(parentFile, childFile.path),
+            parentFile.path,
+            childFile.path
+          );
+          result.added.push(child.path);
+        });
       });
     }
     return result;
@@ -232,15 +371,112 @@ export class ObsidianGraphLinkMutationHandler {
     });
   }
 
-  private findMatchingPropertyKeys(
+  private isUnsupportedLensDirection(request: GraphLinkBadgeDropMutationRequest): boolean {
+    return request.semantic === "lens"
+      && request.discoveryDirection !== "incoming"
+      && request.discoveryDirection !== "outgoing";
+  }
+
+  private frontmatterPropertyScope(
     frontmatter: Record<string, unknown>,
-    properties: string[],
-    targetPath: string,
-    sourcePath: string
-  ): string[] {
-    const names = new Set(properties.map((property) => this.normalizeProperty(property)));
-    return Object.keys(frontmatter).filter((key) => names.has(this.normalizeProperty(key))
-      && this.frontmatterValueContainsLink(frontmatter[key], targetPath, sourcePath));
+    properties: readonly string[]
+  ): { keys: string[]; collision: boolean } {
+    const names = new Set(properties.map((property) => this.normalizeProperty(property)).filter(Boolean));
+    const groups = new Map<string, string[]>();
+    for (const key of Object.keys(frontmatter)) {
+      const normalized = this.normalizeProperty(key);
+      if (!names.has(normalized)) continue;
+      const existing = groups.get(normalized) ?? [];
+      existing.push(key);
+      groups.set(normalized, existing);
+    }
+    return {
+      keys: [...groups.values()].flat(),
+      collision: [...groups.values()].some((keys) => keys.length > 1)
+    };
+  }
+
+  private inspectFrontmatterValue(value: unknown, referencePath: string, sourcePath: string) {
+    const entries = Array.isArray(value) ? value : [value];
+    const inspected = entries.map((item) => ({
+      item,
+      matches: graphPropertyContainsNote(this.app, item, referencePath, sourcePath),
+      safe: this.isSafeStandaloneReference(item)
+    }));
+    return {
+      matches: inspected.some(({ matches }) => matches),
+      ambiguous: inspected.some(({ matches, safe }) => matches && !safe),
+      remaining: inspected.filter(({ matches }) => !matches).map(({ item }) => item)
+    };
+  }
+
+  private isSafeStandaloneReference(value: unknown): boolean {
+    if (typeof value !== "string") return false;
+    const text = value.trim();
+    if (!text) return false;
+    const parsed = parseNoteLinkPaste(text);
+    if (parsed.kind === "search") return !/[,[\]{},;\n]/.test(text);
+    if (parsed.kind !== "links" || parsed.tokens.length !== 1) return false;
+    if (parsed.tokens.some((token) => token.issue)) return false;
+    return parsed.diagnostics.every((diagnostic) =>
+      diagnostic.status === "ignored" && diagnostic.raw.trim().length === 0);
+  }
+
+  private planBadgeToggle(
+    frontmatter: Record<string, unknown>,
+    request: GraphLinkBadgeDropMutationRequest,
+    referencePath: string,
+    sourcePath: string,
+    property: string
+  ): BadgeTogglePlan {
+    const properties = request.semantic === "lens" ? this.getReadProperties(request) : [property];
+    const scope = this.frontmatterPropertyScope(frontmatter, properties);
+    if (scope.collision) return { kind: "ambiguous" };
+    const inspections = scope.keys.map((key) => ({
+      key,
+      inspection: this.inspectFrontmatterValue(frontmatter[key], referencePath, sourcePath)
+    }));
+    if (inspections.some(({ inspection }) => inspection.ambiguous)) return { kind: "ambiguous" };
+    const matching = inspections.filter(({ inspection }) => inspection.matches);
+    if (matching.length > 0) {
+      return {
+        kind: "remove",
+        updates: matching.map(({ key, inspection }) => ({ key, remaining: inspection.remaining }))
+      };
+    }
+    return {
+      kind: "add",
+      propertyKey: this.findFrontmatterPropertyKey(frontmatter, property) ?? property
+    };
+  }
+
+  private planBadgeAdd(
+    frontmatter: Record<string, unknown>,
+    readProperties: readonly string[],
+    referencePath: string,
+    sourcePath: string,
+    property: string
+  ): BadgeAddPlan {
+    const scope = this.frontmatterPropertyScope(frontmatter, readProperties);
+    if (scope.collision) return { kind: "ambiguous" };
+    const inspections = scope.keys.map((key) =>
+      this.inspectFrontmatterValue(frontmatter[key], referencePath, sourcePath));
+    if (inspections.some((inspection) => inspection.ambiguous)) return { kind: "ambiguous" };
+    if (inspections.some((inspection) => inspection.matches)) return { kind: "already-present" };
+    return {
+      kind: "add",
+      propertyKey: this.findFrontmatterPropertyKey(frontmatter, property) ?? property
+    };
+  }
+
+  private applyBadgeRemoval(
+    frontmatter: Record<string, unknown>,
+    updates: readonly { key: string; remaining: unknown[] }[]
+  ): void {
+    for (const { key, remaining } of updates) {
+      if (remaining.length === 0) delete frontmatter[key];
+      else frontmatter[key] = remaining;
+    }
   }
 
   private addFrontmatterLinkValue(
@@ -266,27 +502,6 @@ export class ObsidianGraphLinkMutationHandler {
     Object.defineProperty(frontmatter, key, {
       value: [...entries, ...references], enumerable: true, configurable: true, writable: true
     });
-  }
-
-  private removeFrontmatterLinkValue(
-    frontmatter: Record<string, unknown>,
-    propertyKey: string,
-    targetPath: string,
-    sourcePath: string,
-  ): void {
-    const current = frontmatter[propertyKey];
-    if (Array.isArray(current)) {
-      const next = current.filter((entry) => !this.frontmatterValueContainsLink(entry, targetPath, sourcePath));
-      if (next.length > 0) {
-        frontmatter[propertyKey] = next;
-      } else {
-        delete frontmatter[propertyKey];
-      }
-      return;
-    }
-    if (this.frontmatterValueContainsLink(current, targetPath, sourcePath)) {
-      delete frontmatter[propertyKey];
-    }
   }
 
   private frontmatterValueContainsLink(value: unknown, targetPath: string, sourcePath: string): boolean {

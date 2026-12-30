@@ -1,3 +1,8 @@
+import { positionNumber, type PositionField } from "./graph-domain/GraphPhysicsSettings";
+import { fields, names, preview, inspectAppearance, type Draft } from "./ConnectionAppearance";
+import { DEFAULT_LINK_TYPE_PROPERTY_KEYS } from "./NoteTypePropertyKeys";
+import type { O3LinkType } from "./O3LinkType";
+import { normalizeBadgePosition, type BadgePosition } from "./O3LinkType";
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-redundant-type-constituents, @typescript-eslint/no-unnecessary-type-assertion -- NosyGraph parses Obsidian frontmatter, Bases data, and persisted graph JSON whose shapes are validated at runtime. */
 import { App, Modal, Setting } from "obsidian";
 
@@ -6,39 +11,59 @@ export type LinkTypeMode = "Force Based" | "Direction Based" | "parent" | "lens"
 export interface CreateLinkTypePayload {
   property: string;
   properties?: string[];
+  badgePosition?: BadgePosition | "";
+  ganttRole?: "blockedAnd" | "";
+  appearance?: Draft;
+  positionOnly?: boolean;
+  lensView?: "graph" | "gantt";
+  lensLinkTypes?: string[];
   writeProperty?: string;
   label: string;
   linkType: LinkTypeMode;
   direction: "incoming" | "outgoing" | "both";
   linkDiscoveryDirection: "incoming" | "outgoing" | "both";
   recursive: boolean;
+  deriveParentDates?: boolean;
   linkDiscovery: boolean;
   linkDuplicateNodes: boolean;
-  linkForce?: number;
-  linkDistance?: number;
+  linkForce?: number | null;
+  linkDistance?: number | null;
   linkDirection?: string;
-  linkYAxis?: number;
-  linkXAxis?: number;
+  linkYAxis?: number | null;
+  linkXAxis?: number | null;
 }
 
 export class CreateLinkTypeModal extends Modal {
   private propertyValue: string;
   private propertyValues: string[];
+  private badgePosition: BadgePosition | "" = "";
+  private role: "blockedAnd" | "" = "";
+  private roleChanged = false;
+  private positionChanged = false;
+  private initialAppearance?: O3LinkType;
+  private changes: Draft = {};
+  private focusAppearance = false;
+  private otherChanged = false;
+  private lensView?: "graph" | "gantt";
+  private lensLinkTypes?: string[];
   private writePropertyValue: string;
   private readonly propertyOptions: string[];
-  private readonly onSubmit: (payload: CreateLinkTypePayload) => void;
+  private pending = false;
+  private closed = false;
+  private context?: { path: (label: string) => string; done: () => void };
+  private readonly onSubmit: (payload: CreateLinkTypePayload) => void | Promise<void>;
   private labelValue: string;
   private linkTypeValue: LinkTypeMode = "Force Based";
   private directionValue: "incoming" | "outgoing" | "both" = "outgoing";
   private linkDiscoveryDirectionValue: "incoming" | "outgoing" | "both" = "outgoing";
   private recursiveValue = false;
+  private deriveChanged = false;
+  private derive = false;
   private linkDiscoveryValue = true;
   private linkDuplicateNodesValue = false;
-  private linkForceValue = 0.01;
-  private linkDistanceValue = 120;
+  private readonly positionDraft: Partial<Record<PositionField, string>> = {};
+  private readonly editedPosition = new Set<PositionField>();
   private linkDirectionValue = "right";
-  private linkYAxisValue = 1;
-  private linkXAxisValue = 0;
   private readonly titleText: string;
   private readonly submitText: string;
   private readonly openFileLabel: string;
@@ -50,24 +75,32 @@ export class CreateLinkTypeModal extends Modal {
       propertyOptions: string[];
       initialProperty?: string;
       initialProperties?: string[];
+      initialGanttRole?: "blockedAnd";
+      initialBadgePosition?: BadgePosition;
+  lensView?: "graph" | "gantt";
+  lensLinkTypes?: string[];
       initialWriteProperty?: string;
       initialLabel?: string;
       initialLinkType?: LinkTypeMode;
       initialDirection?: "incoming" | "outgoing" | "both";
       initialLinkDiscoveryDirection?: "incoming" | "outgoing" | "both";
       initialRecursive?: boolean;
+      initialDerive?: boolean;
       initialLinkDiscovery?: boolean;
       initialLinkDuplicateNodes?: boolean;
-      initialLinkForce?: number;
-      initialLinkDistance?: number;
+      initialLinkForce?: number | string;
+      initialLinkDistance?: number | string;
       initialLinkDirection?: string;
-      initialLinkYAxis?: number;
-      initialLinkXAxis?: number;
+      initialLinkYAxis?: number | string;
+      initialLinkXAxis?: number | string;
       title?: string;
       submitLabel?: string;
       openFileLabel?: string;
       onOpenFile?: () => void;
-      onSubmit: (payload: CreateLinkTypePayload) => void;
+      initialAppearance?: O3LinkType;
+      focusAppearance?: boolean;
+      shared?: { path: (label: string) => string; done: () => void };
+      onSubmit: (payload: CreateLinkTypePayload) => void | Promise<void>;
     }
   ) {
     super(app);
@@ -89,19 +122,22 @@ export class CreateLinkTypeModal extends Modal {
       ? initialProperties
       : (this.propertyValue ? [this.propertyValue] : [])));
     this.propertyValue = this.propertyValues[0] ?? this.propertyValue;
+    this.lensView = options.lensView;
+    this.lensLinkTypes = options.lensLinkTypes;
     const preferredWriteProperty = String(options.initialWriteProperty ?? "").trim().toLowerCase();
     this.writePropertyValue = this.propertyValues.includes(preferredWriteProperty)
       ? preferredWriteProperty
       : (this.propertyValues[0] ?? "");
     this.onSubmit = options.onSubmit;
+    this.context = options.shared;
+    this.initialAppearance = options.initialAppearance;
+    this.focusAppearance = !!options.focusAppearance;
     this.labelValue = String(options.initialLabel ?? "").trim() || this.suggestLabel(this.propertyValue);
     this.linkTypeValue = options.initialLinkType === "Direction Based"
       ? "Direction Based"
-      : options.initialLinkType === "parent"
-        ? "parent"
-        : options.initialLinkType === "lens"
-          ? "lens"
-          : "Force Based";
+      : options.initialLinkType === "lens"
+        ? "lens"
+        : "Force Based";
     this.directionValue = options.initialDirection === "incoming" || options.initialDirection === "both"
       ? options.initialDirection
       : "outgoing";
@@ -109,35 +145,100 @@ export class CreateLinkTypeModal extends Modal {
       || options.initialLinkDiscoveryDirection === "both"
       ? options.initialLinkDiscoveryDirection
       : "outgoing";
+    this.role = options.initialGanttRole ?? "";
+    this.badgePosition = options.initialBadgePosition ?? "";
     this.recursiveValue = Boolean(options.initialRecursive);
+    this.derive = options.initialDerive === true;
     this.linkDiscoveryValue = options.initialLinkDiscovery === false ? false : true;
     this.linkDuplicateNodesValue = Boolean(options.initialLinkDuplicateNodes);
     if (this.linkDuplicateNodesValue) {
       this.linkDiscoveryValue = false;
     }
-    const initialLinkForce = Number(options.initialLinkForce);
-    const initialLinkDistance = Number(options.initialLinkDistance);
-    const initialLinkYAxis = Number(options.initialLinkYAxis);
-    const initialLinkXAxis = Number(options.initialLinkXAxis);
-    this.linkForceValue = Number.isFinite(initialLinkForce) ? initialLinkForce : 0.01;
-    this.linkDistanceValue = Number.isFinite(initialLinkDistance) ? initialLinkDistance : 120;
+    this.positionDraft.linkForce = String(options.initialLinkForce ?? "");
+    this.positionDraft.linkDistance = String(options.initialLinkDistance ?? "");
+    this.positionDraft.linkXAxis = String(options.initialLinkXAxis ?? "");
+    this.positionDraft.linkYAxis = String(options.initialLinkYAxis ?? "");
     this.linkDirectionValue = String(options.initialLinkDirection ?? "right").trim().toLowerCase() || "right";
-    this.linkYAxisValue = Number.isFinite(initialLinkYAxis) ? initialLinkYAxis : 1;
-    this.linkXAxisValue = Number.isFinite(initialLinkXAxis) ? initialLinkXAxis : 0;
+
     this.titleText = String(options.title ?? "").trim() || "Create LinkType";
     this.submitText = String(options.submitLabel ?? "").trim() || "Create";
     this.openFileLabel = String(options.openFileLabel ?? "").trim();
     this.onOpenFile = typeof options.onOpenFile === "function" ? options.onOpenFile : null;
   }
 
+  onClose(): void {
+    this.closed = true;
+    this.context?.done();
+  }
+
   onOpen(): void {
     this.render();
+  }
+
+  private renderAppearance(host: HTMLElement) {
+    const initial = this.initialAppearance;
+    const section = host.createEl("details");
+    section.open = this.focusAppearance || !!initial?.appearanceIssues?.length || !!Object.keys(this.changes).length;
+    section.createEl("summary", { text: "Appearance" });
+    section.createEl("small", { text: "Leave blank to inherit. Clearing a value removes that setting." });
+    const sample = section.createDiv();
+    const warning = section.createDiv({ attr: { role: "status" } });
+    const redraw = () => {
+      const result = inspectAppearance({}, DEFAULT_LINK_TYPE_PROPERTY_KEYS, "o3LinkType",
+        { ...initial?.appearanceDraft, ...this.changes });
+      warning.textContent = [...initial?.appearanceIssues ?? [], ...result.issues].join(" · ");
+      const pointer = initial?.pointerDirection ?? (this.directionValue === "incoming" ? "incoming" : "outgoing");
+      preview(sample, { color: initial?.color, ...result.values }, pointer);
+    };
+    for (const name of names) {
+      const setting = new Setting(section).setName(fields[name]);
+      const value = this.changes[name] ?? initial?.appearanceDraft?.[name] ?? "";
+      const change = (next: string) => {
+        this.changes[name] = next;
+        redraw();
+      };
+      if (name === "linkLineType") setting.addDropdown(input => input.addOption("", "Inherit")
+        .addOption("solid", "Solid").addOption("dashed", "Dashed").addOption("dotted", "Dotted")
+        .setValue(value).onChange(change));
+      else setting.addText(input => {
+        input.setPlaceholder("Inherit").setValue(value).onChange(change);
+        if (this.focusAppearance && name === "linkLineColor") {
+          this.focusAppearance = false;
+          window.setTimeout(() => { if (!this.closed) input.inputEl.focus(); }, 0);
+        }
+      });
+    }
+    redraw();
+    return redraw;
   }
 
   private render(): void {
     const { contentEl } = this;
     contentEl.empty();
     this.setTitle(this.titleText);
+    const scope = this.context && contentEl.createDiv({ cls: "ng-link-scope" });
+    const describe = () => {
+      if (scope && this.context) scope.textContent = "Shared across projects. Saving this definition survives project Cancel. "
+        + this.context.path(this.labelValue);
+    };
+    describe();
+    const error = contentEl.createDiv({ attr: { role: "alert" } });
+    const redraw = this.context && this.linkTypeValue !== "lens" ? this.renderAppearance(contentEl) : undefined;
+    new Setting(contentEl).setName("Gantt role").setDesc("Blocked And applies to every active Schedule on the next recalculating edit.").addDropdown(dropdown => {
+      dropdown.addOption("", "None").addOption("blockedAnd", "Blocked And")
+        .setValue(this.role).onChange(value => {
+          this.role = value === "blockedAnd" ? value : "";
+          this.roleChanged = true;
+        });
+    });
+    new Setting(contentEl).setName("Badge position").addDropdown(dropdown => {
+      dropdown.addOption("", "Automatic").addOption("left", "Left").addOption("right", "Right")
+        .addOption("over", "Over").addOption("under", "Under")
+        .setValue(this.badgePosition).onChange(value => {
+          this.badgePosition = normalizeBadgePosition(value) ?? "";
+          this.positionChanged = true;
+        });
+    });
 
     if (this.onOpenFile) {
       new Setting(contentEl)
@@ -146,11 +247,13 @@ export class CreateLinkTypeModal extends Modal {
         .addButton((button) => {
           button
             .setButtonText(this.openFileLabel || "Open File")
-            .onClick(() => this.onOpenFile?.());
+            .onClick(() => { if (!this.pending && !this.closed) this.onOpenFile?.(); });
         });
     }
 
     if (this.linkTypeValue === "lens") {
+      new Setting(contentEl).setName("Derive parent dates from children")
+        .addToggle(toggle => toggle.setValue(this.derive).onChange(value => { this.derive = value; this.deriveChanged = true; }));
       const propertySetting = new Setting(contentEl)
         .setName("Properties")
         .setDesc("Select one or more properties read by this Lens");
@@ -160,6 +263,7 @@ export class CreateLinkTypeModal extends Modal {
         const checkbox = label.createEl("input", { type: "checkbox" });
         checkbox.checked = this.propertyValues.includes(property);
         checkbox.addEventListener("change", () => {
+          this.otherChanged = true;
           if (checkbox.checked) {
             this.propertyValues = Array.from(new Set([...this.propertyValues, property]));
           } else {
@@ -174,6 +278,18 @@ export class CreateLinkTypeModal extends Modal {
         label.createSpan({ text: property });
       }
 
+      new Setting(contentEl).setName("Lens view").addDropdown(d => d
+        .addOption("inherit", "Same as host").addOption("graph", "Graph").addOption("gantt", "Gantt")
+        .setValue(this.lensView ?? "inherit").onChange(value => {
+          this.otherChanged = true;
+          this.lensView = value === "graph" || value === "gantt" ? value : undefined;
+        }));
+      new Setting(contentEl).setName("LinkTypes inside Lens")
+        .setDesc("Separate paths with |. In standalone Graphs use * to inherit or leave empty to hide all. Projects always show every active project badge.")
+        .addText(t => t.setValue(this.lensLinkTypes?.join(" | ") ?? "*").onChange(value => {
+          this.otherChanged = true;
+          this.lensLinkTypes = value.trim() === "*" ? undefined : value.split(/\s+\|\s+/).map(s => s.trim()).filter(Boolean);
+        }));
       new Setting(contentEl)
         .setName("Write property")
         .setDesc("Property receiving Lens additions and removals")
@@ -185,6 +301,7 @@ export class CreateLinkTypeModal extends Modal {
             .setValue(this.writePropertyValue)
             .setDisabled(this.propertyValues.length === 0)
             .onChange((value) => {
+              this.otherChanged = true;
               this.writePropertyValue = String(value ?? "").trim().toLowerCase();
             });
         });
@@ -199,10 +316,12 @@ export class CreateLinkTypeModal extends Modal {
           dropdown
             .setValue(this.propertyValue)
             .onChange((value) => {
+              this.otherChanged = true;
               this.propertyValue = String(value ?? "").trim().toLowerCase();
               this.propertyValues = this.propertyValue ? [this.propertyValue] : [];
               if (!this.labelValue) {
                 this.labelValue = this.suggestLabel(this.propertyValue);
+                describe();
               }
             });
         });
@@ -216,7 +335,9 @@ export class CreateLinkTypeModal extends Modal {
           .setPlaceholder("Label")
           .setValue(this.labelValue)
           .onChange((value) => {
+            this.otherChanged = true;
             this.labelValue = String(value ?? "").trim();
+            describe();
           });
       });
 
@@ -226,21 +347,18 @@ export class CreateLinkTypeModal extends Modal {
       .addDropdown((dropdown) => {
         dropdown.addOption("Force Based", "Force Based");
         dropdown.addOption("Direction Based", "Direction Based");
-        dropdown.addOption("parent", "Parent container");
         dropdown.addOption("lens", "Lens");
         dropdown
           .setValue(this.linkTypeValue)
           .onChange((value) => {
+            this.otherChanged = true;
             const next = value === "Direction Based"
               ? "Direction Based"
-              : value === "parent"
-                ? "parent"
-                : value === "lens"
-                  ? "lens"
-                  : "Force Based";
+              : value === "lens"
+                ? "lens"
+                : "Force Based";
             if (next === this.linkTypeValue) return;
             this.linkTypeValue = next;
-            this.applyTypeDefaults(next);
             this.render();
           });
       });
@@ -256,26 +374,24 @@ export class CreateLinkTypeModal extends Modal {
           dropdown
             .setValue(this.directionValue)
             .onChange((value) => {
+              this.otherChanged = true;
               this.directionValue = value === "incoming" || value === "both" ? value : "outgoing";
+              redraw?.();
             });
         });
     }
 
     new Setting(contentEl)
       .setName("Discovery Direction")
-      .setDesc(this.linkTypeValue === "lens"
-        ? "Lens discovery currently supports outgoing links only"
-        : "Outgoing reads links on the current note; incoming finds notes that point to it")
+      .setDesc("Outgoing reads links on the current note; incoming finds notes that point to it; both reads both")
       .addDropdown((dropdown) => {
         dropdown.addOption("outgoing", "outgoing");
-        if (this.linkTypeValue !== "lens") {
-          dropdown.addOption("incoming", "incoming");
-          dropdown.addOption("both", "both");
-        }
+        dropdown.addOption("incoming", "incoming");
+        dropdown.addOption("both", "both");
         dropdown
-          .setValue(this.linkTypeValue === "lens" ? "outgoing" : this.linkDiscoveryDirectionValue)
-          .setDisabled(this.linkTypeValue === "lens")
+          .setValue(this.linkDiscoveryDirectionValue)
           .onChange((value) => {
+            this.otherChanged = true;
             this.linkDiscoveryDirectionValue = value === "incoming" || value === "both"
               ? value
               : "outgoing";
@@ -290,6 +406,7 @@ export class CreateLinkTypeModal extends Modal {
           toggle
             .setValue(this.recursiveValue)
             .onChange((value) => {
+              this.otherChanged = true;
               this.recursiveValue = Boolean(value);
             });
         });
@@ -302,6 +419,7 @@ export class CreateLinkTypeModal extends Modal {
           toggle
             .setValue(this.linkDiscoveryValue)
             .onChange((value) => {
+              this.otherChanged = true;
               this.linkDiscoveryValue = Boolean(value);
             });
         });
@@ -313,6 +431,7 @@ export class CreateLinkTypeModal extends Modal {
           toggle
             .setValue(this.linkDuplicateNodesValue)
             .onChange((value) => {
+              this.otherChanged = true;
               this.linkDuplicateNodesValue = Boolean(value);
               if (this.linkDuplicateNodesValue) {
                 this.linkDiscoveryValue = false;
@@ -329,16 +448,12 @@ export class CreateLinkTypeModal extends Modal {
         .addText((text) => {
           text
             .setPlaceholder("0.01")
-            .setValue(String(this.linkForceValue))
+            .setValue(this.positionDraft.linkForce ?? "")
             .onChange((value) => {
-              const n = Number(value);
-              if (Number.isFinite(n)) {
-                this.linkForceValue = n;
-              }
+              this.editedPosition.add("linkForce");
+              this.positionDraft.linkForce = value;
             });
-          text.inputEl.type = "number";
-          text.inputEl.step = "0.001";
-          text.inputEl.min = "0";
+          text.inputEl.inputMode = "decimal";
         });
 
       new Setting(contentEl)
@@ -347,16 +462,12 @@ export class CreateLinkTypeModal extends Modal {
         .addText((text) => {
           text
             .setPlaceholder("120")
-            .setValue(String(this.linkDistanceValue))
+            .setValue(this.positionDraft.linkDistance ?? "")
             .onChange((value) => {
-              const n = Number(value);
-              if (Number.isFinite(n)) {
-                this.linkDistanceValue = n;
-              }
+              this.editedPosition.add("linkDistance");
+              this.positionDraft.linkDistance = value;
             });
-          text.inputEl.type = "number";
-          text.inputEl.step = "1";
-          text.inputEl.min = "1";
+          text.inputEl.inputMode = "decimal";
         });
     } else if (this.linkTypeValue === "Direction Based") {
       new Setting(contentEl)
@@ -370,6 +481,7 @@ export class CreateLinkTypeModal extends Modal {
           dropdown
             .setValue(this.linkDirectionValue)
             .onChange((value) => {
+              this.otherChanged = true;
               const normalized = String(value ?? "").trim().toLowerCase();
               this.linkDirectionValue = (
                 normalized === "left" || normalized === "up" || normalized === "down"
@@ -383,15 +495,12 @@ export class CreateLinkTypeModal extends Modal {
         .addText((text) => {
           text
             .setPlaceholder("1")
-            .setValue(String(this.linkYAxisValue))
+            .setValue(this.positionDraft.linkYAxis ?? "")
             .onChange((value) => {
-              const n = Number(value);
-              if (Number.isFinite(n)) {
-                this.linkYAxisValue = n;
-              }
+              this.editedPosition.add("linkYAxis");
+              this.positionDraft.linkYAxis = value;
             });
-          text.inputEl.type = "number";
-          text.inputEl.step = "0.1";
+          text.inputEl.inputMode = "decimal";
         });
 
       new Setting(contentEl)
@@ -399,16 +508,13 @@ export class CreateLinkTypeModal extends Modal {
         .setDesc("X-axis influence factor")
         .addText((text) => {
           text
-            .setPlaceholder("0")
-            .setValue(String(this.linkXAxisValue))
+            .setPlaceholder("120")
+            .setValue(this.positionDraft.linkXAxis ?? "")
             .onChange((value) => {
-              const n = Number(value);
-              if (Number.isFinite(n)) {
-                this.linkXAxisValue = n;
-              }
+              this.editedPosition.add("linkXAxis");
+              this.positionDraft.linkXAxis = value;
             });
-          text.inputEl.type = "number";
-          text.inputEl.step = "0.1";
+          text.inputEl.inputMode = "decimal";
         });
     }
 
@@ -418,6 +524,8 @@ export class CreateLinkTypeModal extends Modal {
           .setButtonText(this.submitText)
           .setCta()
           .onClick(() => {
+            if (this.pending || this.closed) return;
+            if (error) error.textContent = "Check the label, properties and write property.";
             const property = String(this.propertyValue ?? "").trim().toLowerCase();
             const properties = this.linkTypeValue === "lens"
               ? Array.from(new Set(this.propertyValues.map((item) => String(item ?? "").trim().toLowerCase()).filter(Boolean)))
@@ -431,30 +539,47 @@ export class CreateLinkTypeModal extends Modal {
             if (this.linkTypeValue === "lens" && (!writeProperty || !properties.includes(writeProperty))) return;
 
             const payload: CreateLinkTypePayload = {
+              ...(this.context && this.linkTypeValue !== "lens"
+                ? { appearance: this.changes, positionOnly: !this.otherChanged } : {}),
+              ...(this.deriveChanged && this.linkTypeValue === "lens"
+                ? { deriveParentDates: this.derive, positionOnly: !this.otherChanged } : {}),
+              ...(this.roleChanged ? { ganttRole: this.role, positionOnly: !this.otherChanged } : {}),
+              ...(this.positionChanged ? { badgePosition: this.badgePosition, positionOnly: !this.otherChanged } : {}),
               property,
-              ...(this.linkTypeValue === "lens" ? { properties, writeProperty } : {}),
+              ...(this.linkTypeValue === "lens" ? { properties, writeProperty, lensView: this.lensView, lensLinkTypes: this.lensLinkTypes } : {}),
               label,
               linkType: this.linkTypeValue,
               direction: this.linkTypeValue === "lens" ? "outgoing" : this.directionValue,
-              linkDiscoveryDirection: this.linkTypeValue === "lens"
-                ? "outgoing"
-                : this.linkDiscoveryDirectionValue,
+              linkDiscoveryDirection: this.linkDiscoveryDirectionValue,
               recursive: this.linkTypeValue === "lens" ? false : this.recursiveValue,
               linkDiscovery: this.linkTypeValue === "lens"
                 ? false
                 : (this.linkDuplicateNodesValue ? false : this.linkDiscoveryValue),
               linkDuplicateNodes: this.linkTypeValue === "lens" ? false : this.linkDuplicateNodesValue
             };
-            if (this.linkTypeValue === "Force Based") {
-              payload.linkForce = this.linkForceValue;
-              payload.linkDistance = this.linkDistanceValue;
-            } else if (this.linkTypeValue === "Direction Based") {
-              payload.linkDirection = this.linkDirectionValue;
-              payload.linkYAxis = this.linkYAxisValue;
-              payload.linkXAxis = this.linkXAxisValue;
+            if (this.linkTypeValue === "Direction Based") payload.linkDirection = this.linkDirectionValue;
+            try {
+              Object.assign(payload, this.positionChanges());
+            } catch (reason) {
+              error.textContent = reason instanceof Error ? reason.message : "Invalid position";
+              return;
             }
-            this.onSubmit(payload);
-            this.close();
+            const result = this.onSubmit(payload);
+            if (!this.context || !result) {
+              this.close();
+              return;
+            }
+            this.pending = true;
+            if (error) error.textContent = "Saving definition...";
+            button.setDisabled(true);
+            void Promise.resolve(result).then(() => {
+              if (!this.closed) this.close();
+            }, reason => {
+              if (this.closed) return;
+              this.pending = false;
+              button.setDisabled(false);
+              if (error) error.textContent = reason instanceof Error ? reason.message : "Definition save failed.";
+            });
           });
       })
       .addButton((button) => {
@@ -464,15 +589,17 @@ export class CreateLinkTypeModal extends Modal {
       });
   }
 
-  private applyTypeDefaults(type: LinkTypeMode): void {
-    if (type !== "Direction Based") {
-      this.linkForceValue = 0.01;
-      this.linkDistanceValue = 120;
-      return;
+  private positionChanges() {
+    const changes: Partial<Record<PositionField, number | null>> = {};
+    for (const key of this.editedPosition) {
+      const force = key === "linkForce" || key === "linkDistance";
+      if (this.linkTypeValue !== (force ? "Force Based" : "Direction Based")) continue;
+      const raw = this.positionDraft[key]?.trim();
+      const value = positionNumber(raw);
+      if (raw && value === undefined) throw new Error(`Invalid number for ${key}.`);
+      changes[key] = value ?? null;
     }
-    this.linkDirectionValue = "right";
-    this.linkYAxisValue = 1;
-    this.linkXAxisValue = 0;
+    return changes;
   }
 
   private suggestLabel(property: string): string {

@@ -42,9 +42,7 @@ They may be revised before live behavior is implemented.
    instances are reconciled.
 6. Multiple Lens LinkTypes, including definitions with identical properties,
    may be active and open on the same node simultaneously.
-7. An unselected node shows a compact Lens badge when it has a qualifying
-   relationship. Selecting the node also reveals active empty Lens badges so
-   Alt-click can create the first relationship.
+7. Selection or the held Show all badges key reveals Lens badges, including empty ones.
 8. Lens badges use a type icon and accessible label. Low-zoom presentation may
    be icon-only, but icon/color must not be the only accessible distinction.
 9. `LinkDiscoveryDirection` applies to Lens LinkTypes. Incoming Lens
@@ -150,13 +148,11 @@ The current compact presentation uses a staged zoom boundary; the graph-note
 override and plugin default setting still need to be wired after the exact
 threshold is agreed.
 
-Visibility is evaluated per definition. Ordinary badges remain selected-only;
-eligible Lens badges may appear on unselected nodes when they have a resolved
-outgoing target through any configured read property, while selected nodes also
-expose empty active Lens badges. The detached renderer applies the same policy
+Selection or Show all badges exposes all eligible definitions, even when empty.
+The detached renderer uses selection
 and preserves independent same-property Lens hit regions.
 
-Focused coverage includes Lens visibility exceptions, detached-renderer
+Focused coverage includes Lens visibility, detached-renderer
 filtering, same-property definition identity, and compatibility resolution of
 legacy property-keyed badge commands.
 
@@ -290,8 +286,7 @@ behavior is therefore deterministic for both compact and expanded views.
 
 ## Remaining contract checks for later iterations
 
-The live badge policy now hides ordinary badges on unselected nodes while
-eligible Lens badges remain discoverable. The persisted Lens identity is now
+Unselected nodes hide all badges unless Show all badges is held. The persisted Lens identity is now
 separate from the internal runtime path. Resolve these remaining contract
 points before later migrations:
 

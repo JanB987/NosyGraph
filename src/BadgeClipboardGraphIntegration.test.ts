@@ -8,7 +8,7 @@ vi.mock("obsidian", () => {
   }
   return {
     Component, TFile: class {}, TFolder: class {}, Modal: class {}, Notice: class {}, MarkdownView: class {},
-    FileView: class { constructor(leaf: object) { Object.assign(this, leaf); } },
+    FileView: class {}, EditableFileView: class { constructor(leaf: object) { Object.assign(this, leaf); } },
     Plugin: class { constructor(readonly app: unknown) {} },
     MarkdownRenderChild: class extends Component { constructor(readonly containerEl: unknown) { super(); } },
     FuzzySuggestModal: class {}, PluginSettingTab: class {}, Setting: class {}, Menu: class {}
@@ -203,7 +203,8 @@ describe("production badge input and refresh routing", () => {
       membership: {
         kind: "lens", ownerPath: lensSource, referencePath: f.clicked.path,
         instanceId: "inner", definitionId: enclosing.path,
-        readProperties: ["scope", "deliverables"], provenance: ["scope"]
+        readProperties: ["scope", "deliverables"], provenance: ["scope"],
+        discoveryDirection: "outgoing"
       }
     });
   });
@@ -246,7 +247,7 @@ describe("production badge input and refresh routing", () => {
       isCurrent: () => true
     }, { preference, matchClipboard: () => undefined, onMembershipCommitted }, () => ({
       graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS,
-      defaultRootNodeProperties: [],
+      defaultRootNodeProperties: ["rootNodes"],
       linkTypePropertyKeys: DEFAULT_LINK_TYPE_PROPERTY_KEYS
     }));
     expect(result.added).toEqual(notes.map(({ path }) => path));
@@ -290,6 +291,40 @@ describe("production badge input and refresh routing", () => {
     expect(embeddedRefresh).toHaveBeenCalledTimes(2);
   });
 
+  it("does not expose a write descriptor for an undecided both-direction Lens", () => {
+    const f = fixture();
+    const both = new O3LinkType(f.definition, {
+      ...f.fm, linkType: "lens", LinkDiscoveryDirection: "both"
+    });
+    const { runtime } = engineFor(f);
+    expect(runtime.getBadgeLinkWriteDescriptor({ nodeId: f.clicked.path, path: f.clicked.path }, both))
+      .toBeNull();
+  });
+
+  it("keeps the G3 write descriptor for an ordinary both-direction LinkType", () => {
+    const f = fixture();
+    const ordinary = new O3LinkType(f.definition, {
+      ...f.fm, linkType: "Force Based", LinkDiscoveryDirection: "both"
+    });
+    const { runtime } = engineFor(f);
+    expect(runtime.getBadgeLinkWriteDescriptor({ nodeId: f.clicked.path, path: f.clicked.path }, ordinary))
+      .toMatchObject({ property: "relationship", discoveryDirection: "both", semantic: "link" });
+  });
+
+  it("collapses a Lens when only a different definition with the same badge key is active", () => {
+    const f = fixture();
+    const { engine, runtime } = engineFor(f);
+    runtime.activeNodeBadgeLinkTypes = [f.alternateType];
+    runtime.nodeMap.set("origin", { id: "origin", sourcePath: f.clicked.path });
+    const container = { origin: "origin", graphPath: "runtime-lens", linkTypeId: f.linkType.definitionId };
+    const collapse = vi.spyOn(engine, "collapseEmbeddedGraph").mockReturnValue(true);
+    const expand = vi.spyOn(engine, "expandEmbeddedGraph").mockReturnValue(true);
+    const internals = engine as unknown as { refreshOpenLensContainer(container: object): boolean };
+    expect(internals.refreshOpenLensContainer(container)).toBe(true);
+    expect(collapse).toHaveBeenCalledExactlyOnceWith(container.origin, container.graphPath);
+    expect(expand).not.toHaveBeenCalled();
+  });
+
   it("retains viewport, surviving pinned positions and nested state on Lens refresh", () => {
     const f = fixture();
     const { engine, runtime } = engineFor(f);
@@ -311,13 +346,12 @@ describe("production badge input and refresh routing", () => {
     };
     type LensInternals = {
       refreshOpenLensContainer(container: object): boolean;
-      findRuntimeLinkTypeById(): unknown;
       getEmbeddedGraphDefinitionForContainer(): unknown;
       buildLensEmbeddedGraphDefinition(): unknown;
       notifyEmbeddedGraphLensChanged(): void;
     };
     const internals = engine as unknown as LensInternals;
-    vi.spyOn(internals, "findRuntimeLinkTypeById").mockReturnValue(f.linkType);
+    runtime.activeNodeBadgeLinkTypes = [f.linkType];
     vi.spyOn(internals, "getEmbeddedGraphDefinitionForContainer").mockReturnValue(previous);
     vi.spyOn(internals, "buildLensEmbeddedGraphDefinition").mockReturnValue(fresh);
     vi.spyOn(internals, "notifyEmbeddedGraphLensChanged").mockImplementation(() => {});
@@ -340,8 +374,8 @@ describe("production badge input and refresh routing", () => {
       engine: { observeGraphTab },
       publishGraphTabSelection,
       syncGraphTabActions: vi.fn(), loadLinkTypeRegistry: vi.fn(), mountViewShell: vi.fn(),
-      installHeaderFileMenuHandlers: vi.fn(), attachResizeObserver: vi.fn(),
-      flushGroupingStateWrite: vi.fn(), uninstallHeaderFileMenuHandlers: vi.fn(),
+      attachResizeObserver: vi.fn(),
+      flushGroupingStateWrite: vi.fn(),
       graphHydrationToken: 0, embeddedGraphStateWriteQueue: Promise.resolve(),
       metadataDebounceTimers: new Map(), resizeObserver: null, viewportPersistTimer: null,
       badgeFarViewThresholdWriteTimer: null, graphOpenRetryTimer: null, graphTruthReconciliationTimer: null,
@@ -368,7 +402,7 @@ describe("production badge input and refresh routing", () => {
 
   it("uses one session association and broadcasts committed paths through the main view and mounted embed", async () => {
     const f = fixture();
-    const hostElement = { style: { setProperty() {} }, getBoundingClientRect: () => ({ width: 600, height: 400 }) };
+    const hostElement = { addEventListener: vi.fn(), style: { setProperty() {} }, getBoundingClientRect: () => ({ width: 600, height: 400 }) };
     const container = { empty() {}, createDiv: () => hostElement };
     const timers = stubWindowTimers();
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -396,7 +430,7 @@ describe("production badge input and refresh routing", () => {
       graphPropertyKeys: DEFAULT_GRAPH_PROPERTY_KEYS, noteTypeIdentifiers: DEFAULT_NOTE_TYPE_IDENTIFIERS,
       linkTypePropertyKeys: DEFAULT_LINK_TYPE_PROPERTY_KEYS, linkTypeFolder: "Definitions/",
       badgeInputAddToMembership: true,
-      defaultRootNodeProperties: [], defaultVisibleLinkTypes: [], defaultSourceLimit: 100, defaultNodeLimit: 100
+      defaultRootNodeProperties: ["rootNodes"], defaultVisibleLinkTypes: [], defaultSourceLimit: 100, defaultNodeLimit: 100
     } });
     const ports = plugin as unknown as {
       graphTabs: { embedPublisher(): (path: string, selection: unknown, interacted: boolean) => void };
@@ -464,4 +498,31 @@ describe("production badge input and refresh routing", () => {
     vi.advanceTimersByTime(32);
     expect(publish).toHaveBeenCalledTimes(3);
   });
+});
+
+it("V3f routes Graph modifiers through the real controller and adapter once", async () => {
+  const f = fixture();
+  const open = vi.fn();
+  const { runtime } = engineFor(f, { onGraphLinkInputRequested: open, getMembershipOwnerPath: () => f.graph.path });
+  const engine = runtime as any;
+  const node = { id: f.clicked.path, sourcePath: f.clicked.path, x: 0, y: 0 };
+  runtime.nodeMap.set(node.id, node);
+  runtime.nodes = [node];
+  f.frontmatter.set(f.definition.path, { ...f.fm, linkType: "lens" });
+  const lens = new O3LinkType(f.definition, f.frontmatter.get(f.definition.path));
+  runtime.activeNodeBadgeLinkTypes = [lens];
+  engine.toggleLensLinkType = vi.fn();
+  engine.expandLinkTypeChainFromNode = vi.fn();
+  const run = (modifiers: object) => engine.graphController.executeBadgeInteraction({
+    type: "badge-interaction", badgeId: engine.badgeKey(node.id, lens.definitionId), modifiers
+  });
+  await run({ ctrlKey: true, altKey: true });
+  expect(open).toHaveBeenCalledOnce();
+  expect(open.mock.calls[0][0].isCurrent()).toBe(true);
+  await run({ metaKey: true });
+  expect(engine.expandLinkTypeChainFromNode).toHaveBeenCalledOnce();
+  await run({ shiftKey: true });
+  await run({ ctrlKey: true, shiftKey: true });
+  expect(engine.toggleLensLinkType).toHaveBeenCalledTimes(2);
+  expect(open).toHaveBeenCalledOnce();
 });

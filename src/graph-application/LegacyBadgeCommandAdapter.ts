@@ -1,3 +1,4 @@
+import { badgeCommands, resolveBadgeDefinition, type BadgeContext, type BadgeOutcome } from "../BadgeCommands";
 import type { NodeInstanceId } from "../graph-domain/graph-identifiers";
 import type { GraphBadgeRequest } from "./GraphBadgeRequest";
 import type { GraphBadgeCommandPort } from "./GraphController";
@@ -29,6 +30,7 @@ export interface LegacyBadgeCommandAdapterOptions<
   TFile,
   TLinkType extends LegacyBadgeLinkType
 > {
+  context?(target: LegacyBadgeCommandTarget<TNode, TFile, TLinkType>): BadgeContext;
   getNode(nodeId: NodeInstanceId): TNode | undefined;
   getFile(sourcePath: string): TFile | undefined;
   getLinkTypes(node: TNode): readonly TLinkType[];
@@ -36,7 +38,7 @@ export interface LegacyBadgeCommandAdapterOptions<
   handleNormalToggle?(request: GraphBadgeRequest): void | Promise<void>;
   toggleLens?(target: LegacyBadgeCommandTarget<TNode, TFile, TLinkType>): void | Promise<void>;
   toggle(target: LegacyBadgeCommandTarget<TNode, TFile, TLinkType>): void | Promise<void>;
-  openInput(target: LegacyBadgeCommandTarget<TNode, TFile, TLinkType>): void | Promise<void>;
+  openInput(target: LegacyBadgeCommandTarget<TNode, TFile, TLinkType>, current?: () => boolean): void | Promise<void>;
   expandChain(target: LegacyBadgeCommandTarget<TNode, TFile, TLinkType>): void | Promise<void>;
 }
 
@@ -55,29 +57,27 @@ export class LegacyBadgeCommandAdapter<
     private readonly options: LegacyBadgeCommandAdapterOptions<TNode, TFile, TLinkType>
   ) {}
 
-  executeBadge(request: GraphBadgeRequest): void | Promise<void> {
-    if (request.action === "toggle-badge" && request.semantic === "lens" && this.options.toggleLens) {
-      const target = this.resolveTarget(request);
-      if (target) return this.options.toggleLens(target);
-      return;
-    }
-    if (
-      request.action === "toggle-badge"
-      && request.semantic === "link"
-      && this.options.handleNormalToggle
-    ) {
-      return this.options.handleNormalToggle(request);
-    }
+  executeBadge(request: GraphBadgeRequest): void | Promise<void | BadgeOutcome> {
     const target = this.resolveTarget(request);
-    if (!target) return;
-    switch (request.action) {
-      case "toggle-badge":
-        return this.options.toggle(target);
-      case "open-badge-input":
-        return this.options.openInput(target);
-      case "expand-badge-chain":
-        return this.options.expandChain(target);
+    const options = this.options;
+    const toggle = () => {
+      if (request.semantic === "link" && options.handleNormalToggle) return options.handleNormalToggle(request);
+      if (!target) return;
+      if (request.semantic === "lens") return options.toggleLens?.(target);
+      return options.toggle(target);
+    };
+    if (target && options.context) {
+      const context = options.context(target);
+      if (context.definition.semantic !== request.semantic) return Promise.resolve("stale");
+      return badgeCommands(context, {
+        toggle: request.semantic === "lens" && !options.toggleLens ? undefined : toggle,
+        input: (_, current) => options.openInput(target, current), chain: () => options.expandChain(target)
+      }).dispatch(request.action);
     }
+    if (options.context) return Promise.resolve("stale");
+    // Older ports have no occurrence provider.
+    if (request.action === "toggle-badge") return toggle();
+    if (target) return request.action === "open-badge-input" ? options.openInput(target) : options.expandChain(target);
   }
 
   private resolveTarget(
@@ -87,10 +87,8 @@ export class LegacyBadgeCommandAdapter<
     if (!node) return undefined;
     const file = this.options.getFile(node.sourcePath);
     if (!file) return undefined;
-    const linkType = this.options.getLinkTypes(node).find((candidate) =>
-      String(candidate.definitionId ?? "").trim() === request.linkTypeId
-      || this.options.normalizeLinkType(String(candidate.property ?? "")) === request.linkTypeId
-    );
+    const linkType = resolveBadgeDefinition(this.options.getLinkTypes(node), request.linkTypeId,
+      candidate => this.options.normalizeLinkType(String(candidate.property ?? "")));
     return linkType ? { node, file, linkType } : undefined;
   }
 }

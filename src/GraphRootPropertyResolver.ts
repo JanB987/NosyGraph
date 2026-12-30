@@ -15,17 +15,57 @@ export function resolveEffectiveRootProperties(frontmatter: Record<string, unkno
       return;
     }
     const text = String(value ?? "").trim();
-    const parts = text.toLowerCase() === "none-type links" ? [text] : text.split(/[\s,;]+/);
+    const parts = text.match(/none-type links|[^\s,;]+/gi) ?? [];
     for (const part of parts) {
       if (part && !propertyNames.some(name => name.toLowerCase() === part.toLowerCase())) propertyNames.push(part);
     }
   };
   collect(raw);
-  if (!explicit && propertyNames.length === 0) propertyNames.push(keys.rootNodes);
-  const fallback = !explicit && defaults.length === 0;
   const names = new Set(propertyNames.map(name => name.toLowerCase()));
-  if (fallback) names.add("rootnodes");
   const propertyKeys = Object.keys(frontmatter).filter(key => names.has(key.trim().toLowerCase()) && key.trim().toLowerCase() !== "none-type links");
-  return { propertyNames, propertyKeys, usesConfiguredProperties: !fallback,
-    authoritative: explicit || propertyKeys.length > 0 };
+  return { propertyNames, propertyKeys, authoritative: explicit || propertyKeys.length > 0 };
+}
+
+export function writableRootProperties(frontmatter: Record<string, unknown>, keys: GraphPropertyKeys, defaults: readonly string[]): string[] {
+  const resolved = resolveEffectiveRootProperties(frontmatter, keys, defaults);
+  const candidates = resolved.propertyNames;
+  const skipped = new Set<string>([
+    "none-type links",
+    "rootnodeproperties",
+    "connected_base_filter",
+    keys.rootNodeProperties.trim().toLowerCase(),
+    keys.connectedBaseFilter.trim().toLowerCase(),
+    "__proto__",
+    "prototype",
+    "constructor"
+  ]);
+  const existingKeys = Object.keys(frontmatter);
+  const emitted = new Set<string>();
+  const result: string[] = [];
+  for (const candidate of candidates) {
+    const normalized = candidate.trim().toLowerCase();
+    if (normalized.length === 0 || skipped.has(normalized) || emitted.has(normalized)) {
+      continue;
+    }
+    const matches = existingKeys.filter((key) => key.trim().toLowerCase() === normalized);
+    if (matches.length > 1) {
+      continue;
+    }
+    if (matches.length === 0) {
+      emitted.add(normalized);
+      result.push(candidate.trim());
+      continue;
+    }
+    const existingKey = matches[0];
+    const value = frontmatter[existingKey];
+    const valid =
+      value === null ||
+      typeof value === "string" ||
+      (Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string"));
+    if (valid) {
+      emitted.add(normalized);
+      result.push(existingKey);
+    }
+  }
+  return result;
 }

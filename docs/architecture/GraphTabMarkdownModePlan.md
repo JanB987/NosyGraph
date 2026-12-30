@@ -147,8 +147,8 @@ Automated mocks cannot verify actual native editor properties layout, editor com
 
 Use the existing reload-only handoff convention. Verify these paths and plugin IDs before copying:
 
-- Build: `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\main.js`
-- Installed: `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\nosygraph\main.js`
+- Build: `main.js`
+- Installed: `.obsidian/plugins/nosygraph/main.js`
 
 After checks, back up installed main.js to a timestamped workspace backup, copy the verified final bundle with native PowerShell literal-path operations, compare SHA-256, and run destination syntax verification. Prefer the existing scoped style mechanism; if the implementation introduces a required external stylesheet, explicitly include and verify that exact artifact instead of leaving an undeployed dependency. Preserve installed settings, manifest and unrelated files, notes and existing styles. Use narrow sandbox escalation for exact installed artifacts if required; deployment is part of the user's established implementation handoff. Never copy the development directory or data.json wholesale.
 
@@ -170,7 +170,7 @@ Use a **new implementation chat in the same project**, with **GPT-6.2 Sol, High 
 
 Ready-to-paste prompt:
 
-> Implement `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\Bases - Graph-View\docs\architecture\GraphTabMarkdownModePlan.md`. Read applicable repository instructions and inspect the current live code first. This is implementation plus deployment; preserve all completed Lens, clipboard, badge and Cut behavior.
+> Implement `docs/architecture/GraphTabMarkdownModePlan.md`. Read applicable repository instructions and inspect the current live code first. This is implementation plus deployment; preserve all completed Lens, clipboard, badge and Cut behavior.
 >
 > Add the upper-right Graph/Markdown toggle to the existing Graph Tab, using Obsidian's editable native Markdown lifecycle in the same tab. With no graph selection, show the graph's source note. For multiple selected notes, add a right-side menu of all distinct selected note paths. The automatic source is the NosyGraph pane I last interacted with, including another pane and lenses/expansions. Preserve graph root/context separately from the displayed Markdown file.
 >
@@ -178,4 +178,4 @@ Ready-to-paste prompt:
 >
 > Implement the session/source controller and actual production wiring, not only detached modules. Run meaningful isolated automated tests, build and static checks; compare existing TypeScript diagnostics with baseline. I will perform all manual Obsidian tests, so do not control/reload Obsidian or test through live note edits/clipboard interactions.
 >
-> Back up and deploy the verified final build to `C:\Users\janbe\OneDrive\Dokumentation\Test Vault\.obsidian\plugins\nosygraph\main.js`, with verified plugin IDs/paths, matching SHA-256 and destination syntax. This exact deployment is authorized so I only need to reload the vault. Preserve settings and unrelated artifacts; use narrow sandbox escalation if needed. Report changes, checks, actual deployment/backup/hash, limitations and my short manual checklist. Mark native editor and manual behavior pending my verification.
+> Back up and deploy the verified final build to `.obsidian/plugins/nosygraph/main.js`, with verified plugin IDs/paths, matching SHA-256 and destination syntax. This exact deployment is authorized so I only need to reload the vault. Preserve settings and unrelated artifacts; use narrow sandbox escalation if needed. Report changes, checks, actual deployment/backup/hash, limitations and my short manual checklist. Mark native editor and manual behavior pending my verification.

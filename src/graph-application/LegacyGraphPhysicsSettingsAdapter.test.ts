@@ -55,3 +55,19 @@ describe("LegacyGraphPhysicsSettingsAdapter", () => {
     });
   });
 });
+
+it("R2d resolves only present values before bounded runtime settings", () => {
+  const input = new LegacyGraphPhysicsSettingsAdapter({
+    simulation: {},
+    activeLinkTypes: [
+      { property: "a", linkDistance: 120, positionInputs: { linkForce: "0" } },
+      { property: "b", linkType: "Direction Based", positionInputs: { linkXAxis: "0" } },
+      { property: "c", linkDistance: 900, linkForce: 0.5 }
+    ],
+    runtimeOverrides: { a: { preferredDistance: 999, strength: 0.1 } }
+  }).getSettingsInput();
+  const policies = normalizeGraphPhysicsSettings(input).linkPolicies;
+  expect(policies.get("a")).toMatchObject({ preferredDistance: 800, strength: 0 });
+  expect(policies.get("b")).toMatchObject({ xSpacing: 0, ySpacing: 1 });
+  expect(policies.get("c")).toMatchObject({ preferredDistance: 900, strength: 0.5 });
+});
